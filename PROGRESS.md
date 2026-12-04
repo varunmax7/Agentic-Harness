@@ -1,5 +1,9 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last gate passed: P2 · Next step: P4.1
+Current phase: P3 (merged) · Last gate passed: P3 · Next step: merge `phase-4`, then resume P5.2
+
+> P3 was built on branch `phase-3` in an isolated worktree (`.claude/worktrees/phase-3`, off 92adf60),
+> in parallel with P2 (merged first) and P4 (still on branch `phase-4` at merge time). See
+> "Open issues" below for the merge note.
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
@@ -21,11 +25,36 @@ Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last 
 | P2.7 Fault injector | done | `tests/testbed/test_faults.py` | (this commit) | `roc/mockenv/faults.py`: pure `(seed, run_key, target, call_index, profile)` decisions; rate 0.2979 over 10k draws at 0.30; not wired into any caller yet |
 | P2.8 Grader and solvability | done | `tests/testbed/test_scenarios.py` | (this commit) | `roc/eval/grader.py`: `grade_run` (§9.13.1 six-point rule), `solve_scenario`; `roc scenario solve <id>`; 20/20 S-scenarios resolve |
 | P2.9 CLI | done | manual + Gate P2 proof command | (this commit) | `roc scenario {list,show,validate,solve,catalog}`, `roc world {load,show}`, `roc tools {list,call}` |
+| P3.1 harness.db | done | `tests/unit/harness/test_db.py` | (this commit) | `roc/harness/db.py`: WAL mode, `schema_version`, `runs`/`incidents`/`approvals`/`action_log`/`audit_events` via `CREATE TABLE IF NOT EXISTS`, `begin_immediate()` context manager |
+| P3.2 Audit log | done | `tests/unit/harness/test_audit.py` → 8 passed | (this commit) | `roc/harness/audit.py`: hash-chained `emit`/`verify`/`tail`/`export`; `roc audit tail\|verify\|export` CLI; manually confirmed `roc audit verify` → OK on 100 synthetic events |
+| P3.3 Approvals + action log | done | `tests/unit/harness/test_approvals.py`, `test_action_log.py` → 13 passed | (this commit) | `roc/harness/approvals.py` (pure `build_request`, `ApprovalsStore`: `ensure_requested`/`get_decision`/`record_decision`/`is_approved`/`pending_for`, all backed by the approvals table per I9) + `roc/harness/action_log.py` (`ActionLog.start`/`finish`/`get`) |
+| P3.4 Telemetry | done | `tests/unit/harness/test_telemetry.py` → 4 passed | (this commit) | `roc/harness/telemetry.py`: `init_tracing`/`span`/`run_span`/`flush` for modes off/jsonl/phoenix; `JsonlSpanExporter` (append-mode, per `roc.run_id`) + `RunAttributeSpanProcessor` (stamps run_id/thread_id via contextvar at on_start); phoenix mode wires `using_session`, LangChain/LiteLLM instrumentors but isn't exercised by fast tests (no network calls in unit tests) |
+| P3.5 Guarded ToolExecutor | done | `tests/unit/harness/test_executor.py` → 8 passed | (this commit) | `roc/harness/registry.py` (Protocols: `ToolSpecProtocol`/`ToolRegistryProtocol`/`ToolRunner`/`RunbookGuard` — P5's `build_deps()` wires the concrete `roc.mockenv` registry in, per the plan), `roc/harness/context.py` (`RunCtx`), `roc/harness/executor.py` (`call_read`/`execute_write`/`notify`: one `tool.call`+`tool.attempt` span and one `tool_called` audit event per call; writes additionally gated by `is_approved(action_hash)`, guarded by `runbooks.assert_step_allowed`, tracked via `action_log` for idempotent replay, and checked against `var/HALT`) |
+| P3.6 Invariant tests | done | `tests/unit/harness/test_invariants.py` → 2 passed | (this commit) | AST scans for I6 (no `time.sleep` under `src/roc`) and I1 (the injected `ToolRunner` callback is invoked only from `roc/harness/executor.py`); unapproved-write/approved-write/replay/HALT/runbook-guard coverage lives in `test_executor.py`; tampered-audit-row coverage lives in `test_audit.py` |
+| P3 spec-auditor fix | done | `tests/unit/harness/test_executor.py` → 78 passed total | (this commit) | spec-auditor flagged P3.5's "budget counters" and the §9.12.2 `tool.call` span attributes (`roc.event_id`/`roc.outcome`/`roc.attempts`/`roc.sim_latency_ms`) as missing. Added `ToolExecutor.call_counts: dict[ToolKind, int]` (incremented per call, for P5.2's budget check to read) and set all four span attributes in `_call_traced`, correlating `roc.event_id` with the `tool_called` audit row's `event_id` |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
+- Gate P3 — PASS: `make check` green (78 tests); `roc audit verify` -> `OK: 100 events verified` on a freshly seeded 100-event harness.db, and correctly reports `FAIL: audit log tampered at seq=N` on a tampered row; invariant tests green; spec-auditor ran against implementation.md section 8 P3 + 9.8/9.12 + I1/I2/I3/I4/I6/I9/I13 -- one real gap found and fixed (budget counters / 9.12.2 span attributes), two literal pseudocode-signature deviations confirmed non-bugs, I1 AST test's honest scope limitation recorded under Open issues; `git tag phase-3`.
 - Gate P1 — PASS: `make check` green (36 tests); `roc config show --faults f30 --healing off` prints merged config + `config_hash`; `roc schema export` writes 25 schemas (≥ 15 required); `git tag phase-1`.
 - Gate P2 — PASS: `make check` green (139 passed, 5 skipped); `uv run roc scenario validate --all` → 25/25 valid; `uv run pytest tests/testbed -q` green, 20/20 S-scenarios solvable; `uv run roc world load S01 --run demo && uv run roc tools call fetch_logs --run demo --args '{"job_id":"settlement_batch"}'` → 383 lines including the `FileNotFoundError` signal; `docs/architecture.md` and `docs/testbed.md` written; spec-auditor subagent independently confirmed all P2.1–P2.9 criteria and invariants I3/I6/I7/I10/I12 MET. User signed off 2026-12-04; `data/.frozen` created, `git tag phase-2`.
 
 ## Decisions (ADRs)
 ## Open issues
+- P3 is being built on branch `phase-3`, off commit 92adf60 (post-P1), isolated from P2's in-progress
+  uncommitted work in the main checkout and from a parallel P4 session. `roc/harness/executor.py`
+  (P3.5) will be built against small Protocols for the tool registry and runbook guard instead of
+  importing `roc.mockenv` directly — P5.2's `build_deps()` is the spec's actual wiring point for the
+  concrete registry, so this isn't a workaround, but flag it at merge time in case P2's `ToolSpec`
+  shape drifts from the Protocol here.
+- `errors.py` (`HarnessError` + subclasses) was created here first; coordinate with the P4 session
+  before merging in case of overlapping additions.
+- spec-auditor noted two literal-signature deviations from implementation.md's prose, both
+  confirmed non-bugs (functionally equivalent, just reordered/widened): `audit.export(conn, out,
+  since=0)` vs. the plan's prose `export(since, out)`, and `action_log.finish(key, ok, result)`
+  (explicit success flag) vs. the plan's prose `finish(key, result)`. No code change planned.
+- The I1 AST test (`test_i1_runner_invoked_only_inside_executor`) is an honestly-scoped proxy: it
+  checks the injected `ToolRunner` callback is only invoked from `executor.py`, not a full
+  "no module outside roc.harness imports roc.mockenv.tools directly" scan — because `roc.mockenv`
+  isn't wired in anywhere yet (see the first open issue above). Replace it with the real scan once
+  P5.2's `build_deps()` wires the concrete registry in.

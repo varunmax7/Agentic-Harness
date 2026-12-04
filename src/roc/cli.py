@@ -175,7 +175,6 @@ for _name in (
     "run",
     "resume",
     "approvals",
-    "audit",
     "memory",
     "eval",
     "serve",
@@ -362,3 +361,66 @@ def tools_call(
     finally:
         world.close()
     console.print_json(data=result)
+
+
+# ----------------------------------------------------------------------------- audit (P3)
+
+audit_app = typer.Typer(no_args_is_help=True, help="Inspect and verify the audit log.")
+app.add_typer(audit_app, name="audit")
+
+
+def _harness_db_path() -> Path:
+    return get_settings().var_dir / "harness.db"
+
+
+@audit_app.command("tail")
+def audit_tail(
+    thread: str | None = typer.Option(None, "--thread", help="Filter to one thread_id"),
+    limit: int = typer.Option(50, "--limit", help="Max events to show"),
+) -> None:
+    """Print the most recent audit events, oldest first."""
+    from roc.harness import audit as audit_mod
+    from roc.harness.db import connect
+
+    conn = connect(_harness_db_path())
+    table = Table(title="audit events")
+    for col in ("seq", "ts_utc", "actor", "event_type", "thread_id", "payload_json"):
+        table.add_column(col)
+    for row in audit_mod.tail(conn, thread_id=thread, limit=limit):
+        table.add_row(
+            *(
+                str(row[col])
+                for col in ("seq", "ts_utc", "actor", "event_type", "thread_id", "payload_json")
+            )
+        )
+    console.print(table)
+
+
+@audit_app.command("verify")
+def audit_verify() -> None:
+    """Walk the audit log's hash chain; exit 1 and report the first broken seq on tampering."""
+    from roc.harness import audit as audit_mod
+    from roc.harness.db import connect
+    from roc.harness.errors import AuditTampered
+
+    conn = connect(_harness_db_path())
+    try:
+        count = audit_mod.verify(conn)
+    except AuditTampered as exc:
+        console.print(f"[red]FAIL[/red]: audit log tampered at seq={exc.seq}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]OK[/green]: {count} events verified")
+
+
+@audit_app.command("export")
+def audit_export(
+    out: str = typer.Option(..., "--out", help="Output JSONL path"),
+    since: int = typer.Option(0, "--since", help="Only events with seq > this value"),
+) -> None:
+    """Export audit events since a given seq to a JSONL file."""
+    from roc.harness import audit as audit_mod
+    from roc.harness.db import connect
+
+    conn = connect(_harness_db_path())
+    count = audit_mod.export(conn, Path(out), since=since)
+    console.print(f"wrote {count} events to {out}")
