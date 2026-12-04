@@ -1,0 +1,73 @@
+{
+  "$defs": {
+    "ProbeRequest": {
+      "additionalProperties": false,
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "reason": {
+          "title": "Reason",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool",
+        "args",
+        "reason"
+      ],
+      "title": "ProbeRequest",
+      "type": "object"
+    },
+    "RootCause": {
+      "enum": [
+        "LATE_INPUT_FILE",
+        "CORRUPT_INPUT_FILE",
+        "DISK_FULL",
+        "DB_POOL_EXHAUSTED",
+        "DB_LOCK_CONTENTION",
+        "UPSTREAM_FAILURE",
+        "STALE_REFERENCE_DATA",
+        "CERT_EXPIRED",
+        "POISON_MESSAGE",
+        "BAD_CONFIG_CHANGE",
+        "OUT_OF_MEMORY",
+        "SCHEDULER_MISFIRE",
+        "UNKNOWN"
+      ],
+      "title": "RootCause",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "hypotheses": {
+      "items": {
+        "$ref": "#/$defs/RootCause"
+      },
+      "maxItems": 3,
+      "title": "Hypotheses",
+      "type": "array"
+    },
+    "probes": {
+      "items": {
+        "$ref": "#/$defs/ProbeRequest"
+      },
+      "maxItems": 3,
+      "title": "Probes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "probes",
+    "hypotheses"
+  ],
+  "title": "TriageOutput",
+  "type": "object"
+}

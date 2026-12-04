@@ -1,0 +1,4 @@
+sets:
+  v1: {triage: v1, diagnose: v1, plan: v1, report: v1}
+  v2: {triage: v2, diagnose: v2, plan: v2, report: v2}
+active: v1                           # switch to v2 only if the P9.5 A/B favours it

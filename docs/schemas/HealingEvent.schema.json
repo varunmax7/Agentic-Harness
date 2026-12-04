@@ -1,0 +1,47 @@
+{
+  "$defs": {
+    "HealingEventType": {
+      "enum": [
+        "RETRY",
+        "REPAIR_DETERMINISTIC",
+        "REPAIR_REASK",
+        "REPAIR_SECONDARY",
+        "FALLBACK",
+        "BREAKER_OPEN",
+        "BREAKER_HALF_OPEN",
+        "BREAKER_CLOSE",
+        "DEGRADED",
+        "ESCALATION"
+      ],
+      "title": "HealingEventType",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "at_sim": {
+      "format": "date-time",
+      "title": "At Sim",
+      "type": "string"
+    },
+    "detail": {
+      "title": "Detail",
+      "type": "string"
+    },
+    "target": {
+      "title": "Target",
+      "type": "string"
+    },
+    "type": {
+      "$ref": "#/$defs/HealingEventType"
+    }
+  },
+  "required": [
+    "type",
+    "target",
+    "detail",
+    "at_sim"
+  ],
+  "title": "HealingEvent",
+  "type": "object"
+}

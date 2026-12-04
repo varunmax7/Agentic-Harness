@@ -1,0 +1,12 @@
+roles:
+  primary:   {model: "${ROC_PRIMARY_MODEL}",   api_key_env: "${ROC_PRIMARY_KEY_ENV}"}
+  secondary: {model: "${ROC_SECONDARY_MODEL}", api_key_env: "${ROC_SECONDARY_KEY_ENV}"}   # different vendor than primary
+  local:     {model: "ollama_chat/qwen2.5:7b-instruct", api_base: "http://localhost:11434"}
+params: {temperature: 0.0, timeout_s: 45, max_tokens: 1200}
+router:                              # healing on
+  fallbacks: [{primary: [secondary, local]}]
+  num_retries: 2
+  allowed_fails: 3
+  cooldown_time: 30
+healing_off_router: {fallbacks: [], num_retries: 0}
+json_mode: auto                      # ask for JSON output where the provider supports it

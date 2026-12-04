@@ -1,0 +1,72 @@
+{
+  "$defs": {
+    "PlanStepOut": {
+      "additionalProperties": false,
+      "description": "What the LLM returns per step.",
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "kind": {
+          "enum": [
+            "check",
+            "action"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "tool",
+        "args",
+        "rationale"
+      ],
+      "title": "PlanStepOut",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "expected_outcome": {
+      "title": "Expected Outcome",
+      "type": "string"
+    },
+    "rollback": {
+      "title": "Rollback",
+      "type": "string"
+    },
+    "runbook_id": {
+      "pattern": "^RB-\\d{2}$",
+      "title": "Runbook Id",
+      "type": "string"
+    },
+    "steps": {
+      "items": {
+        "$ref": "#/$defs/PlanStepOut"
+      },
+      "maxItems": 6,
+      "minItems": 1,
+      "title": "Steps",
+      "type": "array"
+    }
+  },
+  "required": [
+    "runbook_id",
+    "steps",
+    "expected_outcome",
+    "rollback"
+  ],
+  "title": "PlanLLMOutput",
+  "type": "object"
+}

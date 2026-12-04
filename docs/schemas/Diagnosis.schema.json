@@ -1,0 +1,223 @@
+{
+  "$defs": {
+    "Affected": {
+      "additionalProperties": false,
+      "description": "Identifiers copied verbatim from evidence; all optional.",
+      "properties": {
+        "change_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Change Id"
+        },
+        "dataset": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Dataset"
+        },
+        "db": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Db"
+        },
+        "endpoint": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Endpoint"
+        },
+        "file_type": {
+          "anyOf": [
+            {
+              "enum": [
+                "obligation",
+                "trades"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "File Type"
+        },
+        "host": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Host"
+        },
+        "job_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Job Id"
+        },
+        "message_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Message Id"
+        },
+        "queue": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Queue"
+        },
+        "service": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Service"
+        },
+        "session_pid": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Session Pid"
+        },
+        "source": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Source"
+        }
+      },
+      "title": "Affected",
+      "type": "object"
+    },
+    "RootCause": {
+      "enum": [
+        "LATE_INPUT_FILE",
+        "CORRUPT_INPUT_FILE",
+        "DISK_FULL",
+        "DB_POOL_EXHAUSTED",
+        "DB_LOCK_CONTENTION",
+        "UPSTREAM_FAILURE",
+        "STALE_REFERENCE_DATA",
+        "CERT_EXPIRED",
+        "POISON_MESSAGE",
+        "BAD_CONFIG_CHANGE",
+        "OUT_OF_MEMORY",
+        "SCHEDULER_MISFIRE",
+        "UNKNOWN"
+      ],
+      "title": "RootCause",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "affected": {
+      "$ref": "#/$defs/Affected"
+    },
+    "alternatives": {
+      "items": {
+        "$ref": "#/$defs/RootCause"
+      },
+      "title": "Alternatives",
+      "type": "array"
+    },
+    "confidence": {
+      "maximum": 1,
+      "minimum": 0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "evidence_refs": {
+      "items": {
+        "type": "string"
+      },
+      "minItems": 1,
+      "title": "Evidence Refs",
+      "type": "array"
+    },
+    "root_cause": {
+      "$ref": "#/$defs/RootCause"
+    },
+    "summary": {
+      "maxLength": 600,
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "root_cause",
+    "summary",
+    "evidence_refs",
+    "affected",
+    "confidence"
+  ],
+  "title": "Diagnosis",
+  "type": "object"
+}

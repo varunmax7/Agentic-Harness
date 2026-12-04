@@ -1,0 +1,66 @@
+{
+  "additionalProperties": false,
+  "description": "The harness adds the index and the runbook's until/wait for checks.",
+  "properties": {
+    "args": {
+      "additionalProperties": true,
+      "title": "Args",
+      "type": "object"
+    },
+    "index": {
+      "title": "Index",
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "check",
+        "action"
+      ],
+      "title": "Kind",
+      "type": "string"
+    },
+    "rationale": {
+      "title": "Rationale",
+      "type": "string"
+    },
+    "tool": {
+      "title": "Tool",
+      "type": "string"
+    },
+    "until": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Until"
+    },
+    "wait": {
+      "anyOf": [
+        {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Wait"
+    }
+  },
+  "required": [
+    "kind",
+    "tool",
+    "args",
+    "rationale",
+    "index"
+  ],
+  "title": "PlanStep",
+  "type": "object"
+}

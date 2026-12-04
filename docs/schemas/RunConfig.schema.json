@@ -1,0 +1,114 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "approver": {
+      "enum": [
+        "human",
+        "auto",
+        "scripted"
+      ],
+      "title": "Approver",
+      "type": "string"
+    },
+    "cell": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Cell"
+    },
+    "config_hash": {
+      "title": "Config Hash",
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "title": "Created At",
+      "type": "string"
+    },
+    "fault_profile": {
+      "title": "Fault Profile",
+      "type": "string"
+    },
+    "git_sha": {
+      "title": "Git Sha",
+      "type": "string"
+    },
+    "healing": {
+      "title": "Healing",
+      "type": "boolean"
+    },
+    "incident_id": {
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "llm_mode": {
+      "enum": [
+        "live",
+        "oracle",
+        "mock"
+      ],
+      "title": "Llm Mode",
+      "type": "string"
+    },
+    "prompt_set": {
+      "title": "Prompt Set",
+      "type": "string"
+    },
+    "repeat": {
+      "default": 0,
+      "title": "Repeat",
+      "type": "integer"
+    },
+    "run_id": {
+      "title": "Run Id",
+      "type": "string"
+    },
+    "run_set_id": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Run Set Id"
+    },
+    "scenario_id": {
+      "title": "Scenario Id",
+      "type": "string"
+    },
+    "seed": {
+      "title": "Seed",
+      "type": "integer"
+    },
+    "thread_id": {
+      "title": "Thread Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "run_id",
+    "thread_id",
+    "incident_id",
+    "scenario_id",
+    "fault_profile",
+    "healing",
+    "prompt_set",
+    "approver",
+    "seed",
+    "llm_mode",
+    "config_hash",
+    "git_sha",
+    "created_at"
+  ],
+  "title": "RunConfig",
+  "type": "object"
+}

@@ -1,0 +1,45 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "action_hash": {
+      "title": "Action Hash",
+      "type": "string"
+    },
+    "args": {
+      "additionalProperties": true,
+      "title": "Args",
+      "type": "object"
+    },
+    "idempotency_key": {
+      "title": "Idempotency Key",
+      "type": "string"
+    },
+    "risk": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Risk",
+      "type": "string"
+    },
+    "step_index": {
+      "title": "Step Index",
+      "type": "integer"
+    },
+    "tool": {
+      "title": "Tool",
+      "type": "string"
+    }
+  },
+  "required": [
+    "step_index",
+    "tool",
+    "args",
+    "risk",
+    "action_hash",
+    "idempotency_key"
+  ],
+  "title": "ApprovalAction",
+  "type": "object"
+}

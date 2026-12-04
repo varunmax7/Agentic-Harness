@@ -1,0 +1,187 @@
+{
+  "$defs": {
+    "ApprovalAction": {
+      "additionalProperties": false,
+      "properties": {
+        "action_hash": {
+          "title": "Action Hash",
+          "type": "string"
+        },
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "idempotency_key": {
+          "title": "Idempotency Key",
+          "type": "string"
+        },
+        "risk": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Risk",
+          "type": "string"
+        },
+        "step_index": {
+          "title": "Step Index",
+          "type": "integer"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        }
+      },
+      "required": [
+        "step_index",
+        "tool",
+        "args",
+        "risk",
+        "action_hash",
+        "idempotency_key"
+      ],
+      "title": "ApprovalAction",
+      "type": "object"
+    },
+    "PlanStep": {
+      "additionalProperties": false,
+      "description": "The harness adds the index and the runbook's until/wait for checks.",
+      "properties": {
+        "args": {
+          "additionalProperties": true,
+          "title": "Args",
+          "type": "object"
+        },
+        "index": {
+          "title": "Index",
+          "type": "integer"
+        },
+        "kind": {
+          "enum": [
+            "check",
+            "action"
+          ],
+          "title": "Kind",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "tool": {
+          "title": "Tool",
+          "type": "string"
+        },
+        "until": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Until"
+        },
+        "wait": {
+          "anyOf": [
+            {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Wait"
+        }
+      },
+      "required": [
+        "kind",
+        "tool",
+        "args",
+        "rationale",
+        "index"
+      ],
+      "title": "PlanStep",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "actions": {
+      "items": {
+        "$ref": "#/$defs/ApprovalAction"
+      },
+      "title": "Actions",
+      "type": "array"
+    },
+    "approval_id": {
+      "title": "Approval Id",
+      "type": "string"
+    },
+    "checks": {
+      "items": {
+        "$ref": "#/$defs/PlanStep"
+      },
+      "title": "Checks",
+      "type": "array"
+    },
+    "diagnosis_summary": {
+      "title": "Diagnosis Summary",
+      "type": "string"
+    },
+    "evidence_refs": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence Refs",
+      "type": "array"
+    },
+    "incident_id": {
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "plan_id": {
+      "title": "Plan Id",
+      "type": "string"
+    },
+    "requested_at": {
+      "format": "date-time",
+      "title": "Requested At",
+      "type": "string"
+    },
+    "rollback": {
+      "title": "Rollback",
+      "type": "string"
+    },
+    "runbook_id": {
+      "title": "Runbook Id",
+      "type": "string"
+    },
+    "thread_id": {
+      "title": "Thread Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "approval_id",
+    "incident_id",
+    "thread_id",
+    "plan_id",
+    "runbook_id",
+    "diagnosis_summary",
+    "actions",
+    "checks",
+    "evidence_refs",
+    "rollback",
+    "requested_at"
+  ],
+  "title": "ApprovalRequest",
+  "type": "object"
+}

@@ -1,15 +1,21 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P1 · Last gate passed: P0 · Next step: P1.1
+Current phase: P2 · Last gate passed: P1 · Next step: P2.1
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
-| P0.1 Project skeleton | done | `uv sync --all-groups && uv run roc --help` | (this commit) | src/roc package via `uv init --package`, renamed to `roc` |
-| P0.2 Tooling | done | `make check` | (this commit) | Makefile, docker-compose, .env.example, pre-commit, CI, smoke test |
-| P0.3 Claude Code scaffolding | done | hook self-test exits 2 | (this commit) | CLAUDE.md, settings.json, hooks, phase/gate/eval-quick skills, spec-auditor |
-| P0.4 Settings, logging, CLI shell | done | `uv run roc version && uv run roc doctor` | (this commit) | RocSettings, logging, Typer CLI with stub sub-apps |
+| P0.1 Project skeleton | done | `uv sync --all-groups && uv run roc --help` | (phase-0) | src/roc package via `uv init --package`, renamed to `roc` |
+| P0.2 Tooling | done | `make check` | (phase-0) | Makefile, docker-compose, .env.example, pre-commit, CI, smoke test |
+| P0.3 Claude Code scaffolding | done | hook self-test exits 2 | (phase-0) | CLAUDE.md, settings.json, hooks, phase/gate/eval-quick skills, spec-auditor |
+| P0.4 Settings, logging, CLI shell | done | `uv run roc version && uv run roc doctor` | (phase-0) | RocSettings, logging, Typer CLI with stub sub-apps |
+| P1.1 Enums and models | done | `tests/unit/domain/test_models.py` | (this commit) | 6 StrEnums (value==name) + 24 frozen, extra="forbid" Pydantic models under `roc/domain/` |
+| P1.2 Canonical JSON and IDs | done | `tests/unit/domain/test_ids.py` | (this commit) | `roc/domain/ids.py`: canonical_json, sha256_hex, every §9.8.1 ID function |
+| P1.3 Config files and loader | done | `tests/unit/test_config.py` | (this commit) | `config/{harness,faults,models,prompts.lock}.yaml` + `roc/config.py` (${VAR} substitution, extends/schedule_from inheritance, overlays, config_hash) |
+| P1.4 CLI | done | `tests/unit/test_cli_schema.py` | (this commit) | `roc config show [--faults] [--healing] [--prompts]`, `roc schema export` (25 schemas) |
+| P1.5 Tests | done | `make check` → 36 passed | (this commit) | fixtures, ID determinism, canonical JSON key-order independence, overlay precedence, schema snapshot |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
+- Gate P1 — PASS: `make check` green (36 tests); `roc config show --faults f30 --healing off` prints merged config + `config_hash`; `roc schema export` writes 25 schemas (≥ 15 required); `git tag phase-1`.
 
 ## Decisions (ADRs)
 ## Open issues

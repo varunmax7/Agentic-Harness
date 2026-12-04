@@ -1,0 +1,23 @@
+profiles:
+  none:
+    tool_fault_rate: 0.0
+    llm_malformed_rate: 0.0
+    llm_outage_rate: 0.0
+  f30:
+    tool_fault_rate: 0.30            # every attempt is a tool call
+    read_mix:   {TIMEOUT: 0.35, TRANSIENT_5XX: 0.25, RATE_LIMIT_429: 0.10, MALFORMED_PAYLOAD: 0.20, TRUNCATED_PAYLOAD: 0.10}
+    write_mix:  {WRITE_TIMEOUT_BEFORE_COMMIT: 0.40, WRITE_TIMEOUT_AFTER_COMMIT: 0.30, TRANSIENT_5XX: 0.30}
+    notify_mix: {TIMEOUT: 0.50, TRANSIENT_5XX: 0.50}
+    llm_malformed_rate: 0.15
+    llm_outage_rate: 0.10            # primary unavailable for that call
+    apply_scenario_overrides: true
+  worked-example:                    # deterministic replay of the brief's worked example (S01)
+    tool_fault_rate: 0.0
+    llm_malformed_rate: 0.0
+    llm_outage_rate: 0.0
+    schedule:
+      - {target: "tool:fetch_logs", call_index: 0, fault: TIMEOUT}
+      - {target: "llm:diagnose",    call_index: 0, fault: LLM_MALFORMED, variant: prose_wrapped_truncated}
+  demo-f30:                          # f30 random faults + the worked-example schedule
+    extends: f30
+    schedule_from: worked-example

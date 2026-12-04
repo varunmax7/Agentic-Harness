@@ -1,0 +1,53 @@
+{
+  "additionalProperties": false,
+  "description": "The only LLM-written part of a report.",
+  "properties": {
+    "cert_in_rationale": {
+      "title": "Cert In Rationale",
+      "type": "string"
+    },
+    "cert_in_reportable": {
+      "title": "Cert In Reportable",
+      "type": "boolean"
+    },
+    "lessons": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Lessons",
+      "type": "array"
+    },
+    "prevention": {
+      "items": {
+        "type": "string"
+      },
+      "maxItems": 5,
+      "title": "Prevention",
+      "type": "array"
+    },
+    "root_cause_explanation": {
+      "title": "Root Cause Explanation",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    },
+    "title": {
+      "title": "Title",
+      "type": "string"
+    }
+  },
+  "required": [
+    "title",
+    "summary",
+    "root_cause_explanation",
+    "lessons",
+    "prevention",
+    "cert_in_reportable",
+    "cert_in_rationale"
+  ],
+  "title": "ReportNarrative",
+  "type": "object"
+}

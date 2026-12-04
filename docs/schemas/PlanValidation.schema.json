@@ -1,0 +1,30 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "errors": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Errors",
+      "type": "array"
+    },
+    "ok": {
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "write_step_indexes": {
+      "items": {
+        "type": "integer"
+      },
+      "title": "Write Step Indexes",
+      "type": "array"
+    }
+  },
+  "required": [
+    "ok",
+    "errors",
+    "write_step_indexes"
+  ],
+  "title": "PlanValidation",
+  "type": "object"
+}

@@ -1,0 +1,39 @@
+run:
+  durability: sync
+  recursion_limit: 60
+  max_plan_attempts: 2               # loops through validate / approval / verify
+  budgets: {max_llm_calls: 14, max_tool_calls: 90, max_wall_s: 600}   # tool calls = logical calls; retries are not counted
+  diagnosis_min_confidence: 0.35
+healing:
+  enabled: true                      # the eval matrix switch
+  retry:
+    read:  {max_attempts: 6, base_delay_s: 0.5, max_delay_s: 8.0, deadline_s: 60}
+    write: {max_attempts: 5, base_delay_s: 1.0, max_delay_s: 8.0, deadline_s: 60}
+  breaker: {failure_threshold: 5, cooldown_s: 120, required_tool_max_wait_s: 300}
+  repair: {deterministic_fix: true, max_reasks: 2, secondary_model_last_resort: true}
+  fallback: {enabled: true}
+approval:
+  mode: human                        # human | auto | scripted (CLI --approver overrides)
+  auto_approver_id: sim-reviewer@eval
+  granularity: plan                  # one decision covers the enumerated, hash-bound write actions
+evidence:
+  base_sweep: [get_job_status, fetch_logs, get_dependency_status, get_recent_changes]
+  required_tools: [get_job_status, fetch_logs]
+  max_probes: 3
+  follow_failed_upstream_logs: true  # also fetch logs of the first FAILED upstream job
+checks:
+  default_wait: {max_polls: 15, interval_s: 60}
+context:
+  per_prompt_budget_tokens: {triage: 4000, diagnose: 6000, plan: 6500, report: 5000}
+memory:
+  collection: incidents_v1
+  top_k: 3
+  max_distance: 0.65
+  eval_isolation: true
+observability:
+  project: resilient-ops-copilot
+  eval_project: resilient-ops-copilot-eval
+  phoenix_endpoint: http://localhost:6006/v1/traces
+  jsonl_dir: traces
+audit:
+  retention_days: 180                # documented rolling-retention policy

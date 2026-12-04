@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "actor": {
+      "title": "Actor",
+      "type": "string"
+    },
+    "at_sim": {
+      "format": "date-time",
+      "title": "At Sim",
+      "type": "string"
+    },
+    "at_wall": {
+      "format": "date-time",
+      "title": "At Wall",
+      "type": "string"
+    },
+    "detail": {
+      "title": "Detail",
+      "type": "string"
+    },
+    "event": {
+      "title": "Event",
+      "type": "string"
+    }
+  },
+  "required": [
+    "at_sim",
+    "at_wall",
+    "actor",
+    "event",
+    "detail"
+  ],
+  "title": "TimelineEntry",
+  "type": "object"
+}

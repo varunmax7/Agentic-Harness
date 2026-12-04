@@ -1,0 +1,63 @@
+{
+  "$defs": {
+    "RootCause": {
+      "enum": [
+        "LATE_INPUT_FILE",
+        "CORRUPT_INPUT_FILE",
+        "DISK_FULL",
+        "DB_POOL_EXHAUSTED",
+        "DB_LOCK_CONTENTION",
+        "UPSTREAM_FAILURE",
+        "STALE_REFERENCE_DATA",
+        "CERT_EXPIRED",
+        "POISON_MESSAGE",
+        "BAD_CONFIG_CHANGE",
+        "OUT_OF_MEMORY",
+        "SCHEDULER_MISFIRE",
+        "UNKNOWN"
+      ],
+      "title": "RootCause",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "distance": {
+      "title": "Distance",
+      "type": "number"
+    },
+    "incident_id": {
+      "title": "Incident Id",
+      "type": "string"
+    },
+    "root_cause": {
+      "$ref": "#/$defs/RootCause"
+    },
+    "runbook_id": {
+      "title": "Runbook Id",
+      "type": "string"
+    },
+    "source": {
+      "enum": [
+        "seed",
+        "live"
+      ],
+      "title": "Source",
+      "type": "string"
+    },
+    "summary": {
+      "title": "Summary",
+      "type": "string"
+    }
+  },
+  "required": [
+    "incident_id",
+    "summary",
+    "root_cause",
+    "runbook_id",
+    "distance",
+    "source"
+  ],
+  "title": "MemoryHit",
+  "type": "object"
+}

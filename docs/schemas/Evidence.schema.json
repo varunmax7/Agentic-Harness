@@ -1,0 +1,66 @@
+{
+  "additionalProperties": false,
+  "description": "One per logical read call, ok or not.",
+  "properties": {
+    "args": {
+      "additionalProperties": true,
+      "title": "Args",
+      "type": "object"
+    },
+    "attempts": {
+      "title": "Attempts",
+      "type": "integer"
+    },
+    "collected_at_sim": {
+      "format": "date-time",
+      "title": "Collected At Sim",
+      "type": "string"
+    },
+    "data": {
+      "additionalProperties": true,
+      "title": "Data",
+      "type": "object"
+    },
+    "digest": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "title": "Digest"
+    },
+    "evidence_id": {
+      "title": "Evidence Id",
+      "type": "string"
+    },
+    "ok": {
+      "title": "Ok",
+      "type": "boolean"
+    },
+    "summary": {
+      "maxLength": 300,
+      "title": "Summary",
+      "type": "string"
+    },
+    "tool": {
+      "title": "Tool",
+      "type": "string"
+    }
+  },
+  "required": [
+    "evidence_id",
+    "tool",
+    "args",
+    "ok",
+    "summary",
+    "data",
+    "digest",
+    "attempts",
+    "collected_at_sim"
+  ],
+  "title": "Evidence",
+  "type": "object"
+}
