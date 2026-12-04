@@ -1,5 +1,5 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P3 · Last gate passed: P1 · Next step: P3.2
+Current phase: P3 · Last gate passed: P3 · Next step: P4 (merge phase-3, then rebase phase-4)
 
 > Built on branch `phase-3` in an isolated worktree (`.claude/worktrees/phase-3`, off 92adf60),
 > in parallel with P2 and P4 being built by other sessions in/off the main checkout. See
@@ -22,9 +22,11 @@ Current phase: P3 · Last gate passed: P1 · Next step: P3.2
 | P3.4 Telemetry | done | `tests/unit/harness/test_telemetry.py` → 4 passed | (this commit) | `roc/harness/telemetry.py`: `init_tracing`/`span`/`run_span`/`flush` for modes off/jsonl/phoenix; `JsonlSpanExporter` (append-mode, per `roc.run_id`) + `RunAttributeSpanProcessor` (stamps run_id/thread_id via contextvar at on_start); phoenix mode wires `using_session`, LangChain/LiteLLM instrumentors but isn't exercised by fast tests (no network calls in unit tests) |
 | P3.5 Guarded ToolExecutor | done | `tests/unit/harness/test_executor.py` → 8 passed | (this commit) | `roc/harness/registry.py` (Protocols: `ToolSpecProtocol`/`ToolRegistryProtocol`/`ToolRunner`/`RunbookGuard` — P5's `build_deps()` wires the concrete `roc.mockenv` registry in, per the plan), `roc/harness/context.py` (`RunCtx`), `roc/harness/executor.py` (`call_read`/`execute_write`/`notify`: one `tool.call`+`tool.attempt` span and one `tool_called` audit event per call; writes additionally gated by `is_approved(action_hash)`, guarded by `runbooks.assert_step_allowed`, tracked via `action_log` for idempotent replay, and checked against `var/HALT`) |
 | P3.6 Invariant tests | done | `tests/unit/harness/test_invariants.py` → 2 passed | (this commit) | AST scans for I6 (no `time.sleep` under `src/roc`) and I1 (the injected `ToolRunner` callback is invoked only from `roc/harness/executor.py`); unapproved-write/approved-write/replay/HALT/runbook-guard coverage lives in `test_executor.py`; tampered-audit-row coverage lives in `test_audit.py` |
+| P3 spec-auditor fix | done | `tests/unit/harness/test_executor.py` → 78 passed total | (this commit) | spec-auditor flagged P3.5's "budget counters" and the §9.12.2 `tool.call` span attributes (`roc.event_id`/`roc.outcome`/`roc.attempts`/`roc.sim_latency_ms`) as missing. Added `ToolExecutor.call_counts: dict[ToolKind, int]` (incremented per call, for P5.2's budget check to read) and set all four span attributes in `_call_traced`, correlating `roc.event_id` with the `tool_called` audit row's `event_id` |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
+- Gate P3 — PASS: `make check` green (78 tests); `roc audit verify` -> `OK: 100 events verified` on a freshly seeded 100-event harness.db, and correctly reports `FAIL: audit log tampered at seq=N` on a tampered row; invariant tests green; spec-auditor ran against implementation.md section 8 P3 + 9.8/9.12 + I1/I2/I3/I4/I6/I9/I13 -- one real gap found and fixed (budget counters / 9.12.2 span attributes), two literal pseudocode-signature deviations confirmed non-bugs, I1 AST test's honest scope limitation recorded under Open issues; `git tag phase-3`.
 - Gate P1 — PASS: `make check` green (36 tests); `roc config show --faults f30 --healing off` prints merged config + `config_hash`; `roc schema export` writes 25 schemas (≥ 15 required); `git tag phase-1`.
 
 ## Decisions (ADRs)
@@ -37,3 +39,12 @@ Current phase: P3 · Last gate passed: P1 · Next step: P3.2
   shape drifts from the Protocol here.
 - `errors.py` (`HarnessError` + subclasses) was created here first; coordinate with the P4 session
   before merging in case of overlapping additions.
+- spec-auditor noted two literal-signature deviations from implementation.md's prose, both
+  confirmed non-bugs (functionally equivalent, just reordered/widened): `audit.export(conn, out,
+  since=0)` vs. the plan's prose `export(since, out)`, and `action_log.finish(key, ok, result)`
+  (explicit success flag) vs. the plan's prose `finish(key, result)`. No code change planned.
+- The I1 AST test (`test_i1_runner_invoked_only_inside_executor`) is an honestly-scoped proxy: it
+  checks the injected `ToolRunner` callback is only invoked from `executor.py`, not a full
+  "no module outside roc.harness imports roc.mockenv.tools directly" scan — because `roc.mockenv`
+  isn't wired in anywhere yet (see the first open issue above). Replace it with the real scan once
+  P5.2's `build_deps()` wires the concrete registry in.

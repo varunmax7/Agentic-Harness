@@ -276,3 +276,40 @@ def test_tool_call_span_count_matches_tool_called_audit_events(conn, tmp_path):
     ).fetchone()["c"]
 
     assert len(tool_call_spans) == tool_called_events == 3
+
+    # §9.12.2: tool.call spans carry roc.event_id/roc.outcome/roc.attempts/roc.sim_latency_ms,
+    # and roc.event_id correlates 1:1 with the tool_called audit row's event_id.
+    audit_event_ids = {
+        row["event_id"]
+        for row in conn.execute(
+            "SELECT event_id FROM audit_events WHERE event_type = 'tool_called'"
+        ).fetchall()
+    }
+    for sp in tool_call_spans:
+        assert sp["attributes"]["roc.outcome"] == "ok"
+        assert sp["attributes"]["roc.attempts"] == 1
+        assert sp["attributes"]["roc.sim_latency_ms"] == 0
+        assert sp["attributes"]["roc.event_id"] in audit_event_ids
+
+
+def test_call_counts_track_budget_usage_per_kind(conn, tmp_path):
+    executor = make_executor(conn, tmp_path)
+    ctx = RunCtx(
+        run_id="run-1",
+        thread_id="thr-1",
+        incident_id="INC-1",
+        plan_id="INC-1-P1",
+        approval_id="APR-INC-1-P1",
+        runbook_id="RB-01",
+    )
+    assert executor.call_counts == {ToolKind.READ: 0, ToolKind.WRITE: 0, ToolKind.NOTIFY: 0}
+
+    executor.call_read("fetch_logs", {"job_id": "a"}, ctx)
+    executor.call_read("fetch_logs", {"job_id": "b"}, ctx)
+    executor.notify("send_alert", {"job_id": "c"}, ctx)
+
+    assert executor.call_counts == {ToolKind.READ: 2, ToolKind.WRITE: 0, ToolKind.NOTIFY: 1}
+
+    executor2, step, write_ctx = make_approved_write(conn, tmp_path)
+    executor2.execute_write(step, write_ctx)
+    assert executor2.call_counts[ToolKind.WRITE] == 1

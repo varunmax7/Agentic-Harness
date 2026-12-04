@@ -14,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 
 from roc.domain.enums import ToolKind
 from roc.domain.execution import ExecutedAction
-from roc.domain.ids import compute_action_hash, compute_idempotency_key
+from roc.domain.ids import compute_action_hash, compute_idempotency_key, new_event_id
 from roc.domain.plan import PlanStep
 from roc.harness import audit, telemetry
 from roc.harness.action_log import ActionLog
@@ -42,6 +42,11 @@ class ToolExecutor:
         self.action_log = action_log
         self.runbooks = runbooks
         self.var_dir = var_dir
+        self.call_counts: dict[ToolKind, int] = {
+            ToolKind.READ: 0,
+            ToolKind.WRITE: 0,
+            ToolKind.NOTIFY: 0,
+        }
 
     def _halted(self) -> bool:
         return (self.var_dir / "HALT").exists()
@@ -65,22 +70,48 @@ class ToolExecutor:
     def _call_traced(
         self, spec: ToolSpecProtocol, args: dict[str, Any], ctx: RunCtx
     ) -> dict[str, Any]:
-        """One tool.call span (one tool.attempt span inside) + one tool_called audit event."""
+        """One tool.call span (one tool.attempt span inside) + one tool_called audit event.
+
+        Also increments the per-kind budget counter and sets the §9.12.2 tool.call
+        attributes (roc.event_id, roc.outcome, roc.attempts, roc.sim_latency_ms) that the
+        node wrapper (P5.2) and healing (P8) will read.
+        """
+        self.call_counts[spec.kind] += 1
+        event_id = new_event_id("tool_called")
         with telemetry.span(
-            "tool.call", **{"roc.tool": spec.name, "roc.tool.kind": spec.kind.value}
-        ):
-            with telemetry.span("tool.attempt", **{"roc.attempt": 1}):
-                raw_result = self.runner(spec, args, ctx)
-            result = self._validate_result(spec, raw_result)
-        result_dict = result.model_dump(mode="json")
-        audit.emit(
-            self.conn,
-            "tool_called",
-            {"tool": spec.name, "kind": spec.kind.value, "args": args, "result": result_dict},
-            "agent",
-            ctx,
-        )
-        return result_dict
+            "tool.call",
+            **{
+                "roc.tool": spec.name,
+                "roc.tool.kind": spec.kind.value,
+                "roc.event_id": event_id,
+                "roc.sim_latency_ms": spec.sim_latency_ms,
+            },
+        ) as call_span:
+            outcome = "error"
+            try:
+                with telemetry.span("tool.attempt", **{"roc.attempt": 1}):
+                    raw_result = self.runner(spec, args, ctx)
+                result = self._validate_result(spec, raw_result)
+                result_dict = result.model_dump(mode="json")
+                outcome = "ok"
+            finally:
+                call_span.set_attribute("roc.outcome", outcome)
+                call_span.set_attribute("roc.attempts", 1)
+
+            audit.emit(
+                self.conn,
+                "tool_called",
+                {
+                    "tool": spec.name,
+                    "kind": spec.kind.value,
+                    "args": args,
+                    "result": result_dict,
+                },
+                "agent",
+                ctx,
+                event_id=event_id,
+            )
+            return result_dict
 
     def call_read(self, tool: str, args: dict[str, Any], ctx: RunCtx) -> dict[str, Any]:
         spec = self.registry.get(tool)
