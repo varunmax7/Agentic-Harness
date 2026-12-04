@@ -170,12 +170,9 @@ def _stub_app(name: str) -> typer.Typer:
 
 
 for _name in (
-    "prompts",
-    "llm",
     "run",
     "resume",
     "approvals",
-    "audit",
     "memory",
     "eval",
     "serve",
@@ -362,3 +359,170 @@ def tools_call(
     finally:
         world.close()
     console.print_json(data=result)
+
+
+# ----------------------------------------------------------------------------- audit (P3)
+
+audit_app = typer.Typer(no_args_is_help=True, help="Inspect and verify the audit log.")
+app.add_typer(audit_app, name="audit")
+
+
+def _harness_db_path() -> Path:
+    return get_settings().var_dir / "harness.db"
+
+
+@audit_app.command("tail")
+def audit_tail(
+    thread: str | None = typer.Option(None, "--thread", help="Filter to one thread_id"),
+    limit: int = typer.Option(50, "--limit", help="Max events to show"),
+) -> None:
+    """Print the most recent audit events, oldest first."""
+    from roc.harness import audit as audit_mod
+    from roc.harness.db import connect
+
+    conn = connect(_harness_db_path())
+    table = Table(title="audit events")
+    for col in ("seq", "ts_utc", "actor", "event_type", "thread_id", "payload_json"):
+        table.add_column(col)
+    for row in audit_mod.tail(conn, thread_id=thread, limit=limit):
+        table.add_row(
+            *(
+                str(row[col])
+                for col in ("seq", "ts_utc", "actor", "event_type", "thread_id", "payload_json")
+            )
+        )
+    console.print(table)
+
+
+@audit_app.command("verify")
+def audit_verify() -> None:
+    """Walk the audit log's hash chain; exit 1 and report the first broken seq on tampering."""
+    from roc.harness import audit as audit_mod
+    from roc.harness.db import connect
+    from roc.harness.errors import AuditTampered
+
+    conn = connect(_harness_db_path())
+    try:
+        count = audit_mod.verify(conn)
+    except AuditTampered as exc:
+        console.print(f"[red]FAIL[/red]: audit log tampered at seq={exc.seq}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]OK[/green]: {count} events verified")
+
+
+@audit_app.command("export")
+def audit_export(
+    out: str = typer.Option(..., "--out", help="Output JSONL path"),
+    since: int = typer.Option(0, "--since", help="Only events with seq > this value"),
+) -> None:
+    """Export audit events since a given seq to a JSONL file."""
+    from roc.harness import audit as audit_mod
+    from roc.harness.db import connect
+
+    conn = connect(_harness_db_path())
+    count = audit_mod.export(conn, Path(out), since=since)
+    console.print(f"wrote {count} events to {out}")
+
+
+# --------------------------------------------------------------------------- prompts / llm (P4)
+
+prompts_app = typer.Typer(no_args_is_help=True)
+app.add_typer(prompts_app, name="prompts")
+llm_app = typer.Typer(no_args_is_help=True)
+app.add_typer(llm_app, name="llm")
+
+
+def _parse_prompt_ref(ref: str) -> tuple[str, str]:
+    if "@" not in ref:
+        console.print(f"[red]expected <id>@<version>, got {ref!r}[/red]")
+        raise typer.Exit(code=1)
+    prompt_id, version = ref.split("@", 1)
+    return prompt_id, version
+
+
+@prompts_app.command("list")
+def prompts_list() -> None:
+    """List every prompt/version pair under prompts/."""
+    from roc.harness.prompts import list_prompt_files, load_prompt_file
+
+    table = Table(title="prompts")
+    table.add_column("id@version")
+    table.add_column("output_schema")
+    table.add_column("description")
+    for prompt_id, version in list_prompt_files():
+        pf = load_prompt_file(prompt_id, version)
+        table.add_row(f"{prompt_id}@{version}", pf.output_schema, pf.description)
+    console.print(table)
+
+
+@prompts_app.command("show")
+def prompts_show(ref: str) -> None:
+    """Print one prompt file's parsed contents (id@version)."""
+    from roc.harness.prompts import load_prompt_file, prompt_hash
+
+    prompt_id, version = _parse_prompt_ref(ref)
+    pf = load_prompt_file(prompt_id, version)
+    console.print_json(data={**pf.model_dump(mode="json"), "prompt_hash": prompt_hash(pf)})
+
+
+@prompts_app.command("render")
+def prompts_render(
+    ref: str,
+    scenario: str = typer.Option(..., "--scenario", help="Scenario id, e.g. S01"),
+) -> None:
+    """Render a prompt (id@version) with fixture variables built from a scenario."""
+    from roc.harness.prompt_fixtures import build_fixture_variables
+    from roc.harness.prompts import render_prompt
+    from roc.knowledge.runbooks import load_all_runbooks
+    from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
+
+    prompt_id, version = _parse_prompt_ref(ref)
+    spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario}.yaml")
+    runbooks = load_all_runbooks()
+    run_dir = _run_dir(f"render-{scenario}-{prompt_id}")
+    variables = build_fixture_variables(prompt_id, spec, run_dir, runbooks)
+    rendered = render_prompt(prompt_id, version, variables)
+    console.print(f"[bold]prompt_hash[/bold]: {rendered.prompt_hash}")
+    console.print("[bold]--- system ---[/bold]")
+    console.print(rendered.system)
+    console.print("[bold]--- user ---[/bold]")
+    console.print(rendered.user)
+
+
+@prompts_app.command("diff")
+def prompts_diff(prompt_id: str, version_a: str, version_b: str) -> None:
+    """Unified diff of two versions of the same prompt's system+user text."""
+    import difflib
+
+    from roc.harness.prompts import load_prompt_file
+
+    a = load_prompt_file(prompt_id, version_a)
+    b = load_prompt_file(prompt_id, version_b)
+    a_text = f"{a.system}\n---\n{a.user}".splitlines(keepends=True)
+    b_text = f"{b.system}\n---\n{b.user}".splitlines(keepends=True)
+    diff = difflib.unified_diff(a_text, b_text, fromfile=version_a, tofile=version_b)
+    console.print("".join(diff) or "(no textual difference)")
+
+
+@llm_app.command("ping")
+def llm_ping(
+    model: str = typer.Option("primary", "--model", help="primary | secondary | local"),
+) -> None:
+    """Send a tiny live request through the router and print the served model + latency."""
+    import time
+
+    from roc.config import load_models_config
+    from roc.harness.llm_router import build_router
+
+    models_cfg = load_models_config()
+    router = build_router(llm_mode="live", healing=True, models=models_cfg)
+    started = time.monotonic()
+    try:
+        response = router.completion(
+            model=model, messages=[{"role": "user", "content": "ping"}], max_tokens=5
+        )
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    latency_s = time.monotonic() - started
+    console.print(f"requested={model} served={response.model} latency_s={latency_s:.2f}")
