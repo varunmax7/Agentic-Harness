@@ -1,5 +1,9 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P2 · Last gate passed: P1 · Next step: P2.1
+Current phase: P3 · Last gate passed: P1 · Next step: P3.2
+
+> Built on branch `phase-3` in an isolated worktree (`.claude/worktrees/phase-3`, off 92adf60),
+> in parallel with P2 and P4 being built by other sessions in/off the main checkout. See
+> "Open issues" below for the merge note.
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
@@ -12,6 +16,7 @@ Current phase: P2 · Last gate passed: P1 · Next step: P2.1
 | P1.3 Config files and loader | done | `tests/unit/test_config.py` | (this commit) | `config/{harness,faults,models,prompts.lock}.yaml` + `roc/config.py` (${VAR} substitution, extends/schedule_from inheritance, overlays, config_hash) |
 | P1.4 CLI | done | `tests/unit/test_cli_schema.py` | (this commit) | `roc config show [--faults] [--healing] [--prompts]`, `roc schema export` (25 schemas) |
 | P1.5 Tests | done | `make check` → 36 passed | (this commit) | fixtures, ID determinism, canonical JSON key-order independence, overlay precedence, schema snapshot |
+| P3.1 harness.db | done | `tests/unit/harness/test_db.py` | (this commit) | `roc/harness/db.py`: WAL mode, `schema_version`, `runs`/`incidents`/`approvals`/`action_log`/`audit_events` via `CREATE TABLE IF NOT EXISTS`, `begin_immediate()` context manager |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
@@ -19,3 +24,11 @@ Current phase: P2 · Last gate passed: P1 · Next step: P2.1
 
 ## Decisions (ADRs)
 ## Open issues
+- P3 is being built on branch `phase-3`, off commit 92adf60 (post-P1), isolated from P2's in-progress
+  uncommitted work in the main checkout and from a parallel P4 session. `roc/harness/executor.py`
+  (P3.5) will be built against small Protocols for the tool registry and runbook guard instead of
+  importing `roc.mockenv` directly — P5.2's `build_deps()` is the spec's actual wiring point for the
+  concrete registry, so this isn't a workaround, but flag it at merge time in case P2's `ToolSpec`
+  shape drifts from the Protocol here.
+- `errors.py` (`HarnessError` + subclasses) was created here first; coordinate with the P4 session
+  before merging in case of overlapping additions.
