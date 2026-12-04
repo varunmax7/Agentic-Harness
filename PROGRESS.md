@@ -1,5 +1,5 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P2 · Last gate passed: P1 · Next step: freeze data + tag phase-2 (awaiting sign-off), then P3.1
+Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last gate passed: P2 · Next step: P4.1
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
@@ -25,7 +25,7 @@ Current phase: P2 · Last gate passed: P1 · Next step: freeze data + tag phase-
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
 - Gate P1 — PASS: `make check` green (36 tests); `roc config show --faults f30 --healing off` prints merged config + `config_hash`; `roc schema export` writes 25 schemas (≥ 15 required); `git tag phase-1`.
-- Gate P2 — PASS (pending data freeze + tag): `make check` green (139 passed, 5 skipped); `uv run roc scenario validate --all` → 25/25 valid; `uv run pytest tests/testbed -q` green, 20/20 S-scenarios solvable; `uv run roc world load S01 --run demo && uv run roc tools call fetch_logs --run demo --args '{"job_id":"settlement_batch"}'` → 383 lines including the `FileNotFoundError` signal; `docs/architecture.md` and `docs/testbed.md` written. Awaiting mentor (user) sign-off before `touch data/.frozen` and `git tag phase-2`.
+- Gate P2 — PASS: `make check` green (139 passed, 5 skipped); `uv run roc scenario validate --all` → 25/25 valid; `uv run pytest tests/testbed -q` green, 20/20 S-scenarios solvable; `uv run roc world load S01 --run demo && uv run roc tools call fetch_logs --run demo --args '{"job_id":"settlement_batch"}'` → 383 lines including the `FileNotFoundError` signal; `docs/architecture.md` and `docs/testbed.md` written; spec-auditor subagent independently confirmed all P2.1–P2.9 criteria and invariants I3/I6/I7/I10/I12 MET. User signed off 2026-12-04; `data/.frozen` created, `git tag phase-2`.
 
 ## Decisions (ADRs)
 ## Open issues
