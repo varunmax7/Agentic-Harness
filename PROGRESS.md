@@ -1,5 +1,5 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P4 (merged) · Last gate passed: P4 · Next step: resume P5.2 in worktree `.claude/worktrees/phase-5`
+Current phase: P5 (branch `phase-5`) · Last gate passed: P4 · Next step: P5.3 (intake/gather_evidence/recall_memory/diagnose nodes)
 
 > P3 and P4 were each built on their own branch in an isolated worktree (`.claude/worktrees/phase-3`
 > off 92adf60, `.claude/worktrees/phase-4` off ed8dab5) in parallel with each other; `phase-3` was
@@ -15,10 +15,36 @@ then would have been against stubs and likely needed rework once the real module
 the dependency-free slice first — P5.1 (state/status machine) and the pure half of P5.5
 (`routing.py`) — and stopped there; spec-auditor confirmed that slice clean against
 §9.7.1/§9.7.2/§9.7.4 and I5/I14 (2026-12-04): every field, transition and routing edge matches the
-spec, no correctness findings. Now that P3 and P4 are merged into `main` (see below), this branch
-merged `main` in to pick them up and resumes at P5.2. **Open follow-up:** `InvalidTransition` in
-`roc/graph/state.py` is still a local exception, not a `HarnessError` subclass — reconcile it into
-the now-landed `roc.harness.errors.HarnessError` hierarchy as part of P5.2's node wrapper.
+spec, no correctness findings. Now that P3 and P4 are merged into `main`, this branch merged
+`main` in to pick them up and completed **P5.2** — `roc/graph/deps.py`: `HarnessDeps` +
+`build_deps(run_cfg)` (opens `harness.db`, creates/opens this run's `world.db`, wires the guarded
+`ToolExecutor` against the concrete `roc.mockenv` registry via three small adapters —
+`_MockToolRegistry`, `_make_tool_runner`, `_RunbookGuard` — satisfying P3's `ToolRegistryProtocol`
+/ `ToolRunner` / `RunbookGuard` Protocols), a `Budget` pre-flight checker (`run.budgets` from
+`harness.yaml`; `max_wall_s` reads the wall clock directly — a cutoff check, not a sleep/back-off,
+so it doesn't conflict with I6), and `make_node(deps)` — the §9.7.3 node-wrapper factory (span,
+status-transition check, budget check, `HarnessError` → `last_error`, job-sheet entry; lets
+`GraphInterrupt` propagate since it never subclasses `HarnessError`). Also reconciled
+`InvalidTransition` (`roc/graph/state.py`) into the now-landed `HarnessError` hierarchy, and added
+`BudgetExceeded`/`RunbookViolation` plus `HarnessError.to_state()` to `roc/harness/errors.py`.
+17 tests (`tests/unit/graph/test_deps.py`): a real `build_deps()` against scenario S01 wires a
+working executor (read call round-trips through the real mockenv world); `Budget` over each of
+its three limits; the node wrapper's status/budget/error/interrupt-propagation paths; the
+`RunbookGuard` adapter against RB-01 (unknown tool, satisfied constraint, violated constraint).
+`make check` green (388 passed, 5 skipped); I1/I6 AST invariant tests unaffected (deps.py reaches
+the mock world only through `roc.mockenv.registry`'s public `call_tool`/`get_spec`, never
+`roc.mockenv.tools` directly).
+
+**Note on mid-edit import drops:** while writing `deps.py` and its tests, the `format-python.sh`
+PostToolUse hook ran `ruff check --fix` between consecutive `Edit` calls and twice stripped an
+import as "unused" because the edit that used it hadn't landed yet (added import in one `Edit`,
+usage in the next). Fixed by re-adding the import once the usage already existed in the file.
+No functional impact — just notes the hook's autofix runs per-edit, not per-turn.
+
+**Open follow-ups for P5.3+:** `deps.memory`/`deps.context` are `None` placeholders until P7
+lands (per P5.3's node contract: `recall_memory` returns `[]` until then). `deps.prompts` exposes
+the `roc.harness.prompts` module directly — revisit if a narrower interface turns out to be
+cleaner once the nodes that read it (`write_report`'s `prompt_versions`) are built.
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
@@ -54,6 +80,7 @@ the now-landed `roc.harness.errors.HarnessError` hierarchy as part of P5.2's nod
 | P4.5 Tests | done | `make check` → 253 passed, 5 skipped | (this commit) | every v1 prompt renders for all 20 S-scenarios; oracle outputs validate for every prompt × scenario pair; mock-queue round trip; healing-off router has no fallbacks |
 | P5.1 State and status machine | done | `tests/unit/graph/test_state.py` (45) | (branch `phase-5`) | `roc/graph/state.py`: `IncidentState` TypedDict, `ALLOWED_TRANSITIONS`, `assert_transition()`; local `InvalidTransition` pending reconciliation with `HarnessError` (see P5 note above) |
 | P5.5 Routing (partial) | done | `tests/unit/graph/test_routing.py` (31) | (branch `phase-5`) | `roc/graph/routing.py`: every §9.7.4 edge as a pure `(state, config) -> next_node` function; `build.py` deferred until nodes exist |
+| P5.2 Dependencies and node wrapper | done | `tests/unit/graph/test_deps.py` (17) | (branch `phase-5`) | `roc/graph/deps.py`: `HarnessDeps`, `build_deps(run_cfg)` (real mockenv/harness.db wiring via `_MockToolRegistry`/`_make_tool_runner`/`_RunbookGuard`), `Budget`, `make_node(deps)` node-wrapper factory (§9.7.3); `InvalidTransition` reconciled into `HarnessError`; added `BudgetExceeded`/`RunbookViolation`/`HarnessError.to_state()` to `roc/harness/errors.py` |
 
 Scope note: `roc/harness/prompt_fixtures.py` is a **fixture-only** stand-in for P5's `gather_evidence` node and P7's context digest (it calls `roc.mockenv.registry.call_tool` directly, the same testbed-level path P2's CLI uses — not the real executor). P5/P7 should replace its callers, not extend it.
 

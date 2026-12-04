@@ -9,6 +9,7 @@ import operator
 from typing import Annotated, Any, TypedDict
 
 from roc.domain.enums import IncidentStatus
+from roc.harness.errors import HarnessError
 
 NON_TERMINAL: frozenset[IncidentStatus] = frozenset(
     {
@@ -60,13 +61,8 @@ def _build_allowed_transitions() -> dict[IncidentStatus, frozenset[IncidentStatu
 ALLOWED_TRANSITIONS: dict[IncidentStatus, frozenset[IncidentStatus]] = _build_allowed_transitions()
 
 
-class InvalidTransition(Exception):
-    """Raised by `assert_transition` for a status edge not in `ALLOWED_TRANSITIONS`.
-
-    Self-contained for now because P3's `roc.harness.errors.HarnessError` hierarchy has not
-    landed yet (see PROGRESS.md P5 note); the P5.2 node wrapper will reconcile this into that
-    hierarchy once P3 gates.
-    """
+class InvalidTransition(HarnessError):
+    """Raised by `assert_transition` for a status edge not in `ALLOWED_TRANSITIONS`."""
 
     def __init__(self, current: str, target: IncidentStatus) -> None:
         self.current = current

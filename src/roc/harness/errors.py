@@ -1,8 +1,19 @@
 """Harness error hierarchy (CLAUDE.md invariant I4: nodes catch HarnessError, never Exception)."""
 
+from typing import Any
+
 
 class HarnessError(Exception):
     """Base class for every error the harness raises deliberately."""
+
+    def to_state(self, *, node: str) -> dict[str, Any]:
+        """The ``last_error`` shape the P5.2 node wrapper stores in graph state."""
+        return {
+            "node": node,
+            "kind": type(self).__name__,
+            "reason": type(self).__name__,
+            "message": str(self),
+        }
 
 
 class UnapprovedWrite(HarnessError):
@@ -50,3 +61,22 @@ class AuditTampered(HarnessError):
     def __init__(self, seq: int) -> None:
         super().__init__(f"audit log tampered at seq={seq}")
         self.seq = seq
+
+
+class BudgetExceeded(HarnessError):
+    """A node wrapper's pre-flight budget check found a counter over its configured limit."""
+
+    def __init__(self, resource: str, used: float, limit: float) -> None:
+        super().__init__(f"budget exceeded: {resource} {used}/{limit}")
+        self.resource = resource
+        self.used = used
+        self.limit = limit
+
+
+class RunbookViolation(HarnessError):
+    """The executor's defense-in-depth re-check found a write step the runbook disallows."""
+
+    def __init__(self, runbook_id: str, tool: str, detail: str) -> None:
+        super().__init__(f"{runbook_id}: {tool} not allowed: {detail}")
+        self.runbook_id = runbook_id
+        self.tool = tool
