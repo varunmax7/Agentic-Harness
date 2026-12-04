@@ -35,7 +35,7 @@ from roc.harness.executor import ToolExecutor
 from roc.harness.llm import LLMGateway
 from roc.harness.registry import ToolRunner, ToolSpecProtocol
 from roc.harness.telemetry import span
-from roc.knowledge.runbooks import Runbook, check_arg_constraint, load_all_runbooks, resolve_path
+from roc.knowledge.runbooks import Runbook, check_arg_constraint, load_all_runbooks
 from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
 from roc.mockenv.clock import SimClock
 from roc.mockenv.registry import call_tool, get_spec
@@ -63,6 +63,19 @@ def _make_tool_runner(world: World) -> ToolRunner:
     return runner
 
 
+def _resolve_present(args: dict[str, Any], dotted_key: str) -> tuple[bool, Any]:
+    """Mirrors `roc.knowledge.runbooks._get_nested`'s present/absent semantics (that helper is
+    module-private, so this is a small local copy rather than reaching across the layer): a
+    present-but-``None`` value must not be mistaken for a missing key."""
+    value: Any = args
+    for part in dotted_key.split("."):
+        if isinstance(value, dict) and part in value:
+            value = value[part]
+        else:
+            return False, None
+    return True, value
+
+
 class _RunbookGuard:
     """Satisfies `RunbookGuard`: defense-in-depth re-check of one write step at execute time.
 
@@ -83,7 +96,9 @@ class _RunbookGuard:
         if rb_step is None:
             raise RunbookViolation(runbook_id, step.tool, "not an allowed action in this runbook")
         for key, constraint in rb_step.args.items():
-            value = resolve_path(step.args, key)
+            present, value = _resolve_present(step.args, key)
+            if not present:
+                raise RunbookViolation(runbook_id, step.tool, f"missing required arg {key!r}")
             err = check_arg_constraint(
                 constraint=constraint, value=value, state=dict(state), step_args=step.args
             )

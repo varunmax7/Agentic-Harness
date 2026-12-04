@@ -46,6 +46,18 @@ lands (per P5.3's node contract: `recall_memory` returns `[]` until then). `deps
 the `roc.harness.prompts` module directly — revisit if a narrower interface turns out to be
 cleaner once the nodes that read it (`write_report`'s `prompt_versions`) are built.
 
+spec-auditor audited P5.2 (2026-12-04) against §9.7.3 and I1/I4/I5/I6/I13: node wrapper, `Budget`,
+`HarnessDeps`/`build_deps`, and the Protocol adapters all MET, including the genuinely
+end-to-end `test_build_deps_wires_a_working_executor`. One real finding, fixed: `_RunbookGuard`
+used `resolve_path` (meant for `state`, treats a missing key as a legitimate `None` value) instead
+of `match_plan`'s present/absent check for a constrained-but-omitted arg key — added a local
+`_resolve_present` helper mirroring `roc.knowledge.runbooks._get_nested`'s semantics (that helper
+is module-private, so copied rather than imported across the layer) and a regression test
+(`test_runbook_guard_rejects_a_step_missing_a_constrained_arg`). The auditor's suggestion to drop
+the `# type: ignore[return-value]` on `_MockToolRegistry.get()` was tried and reverted — mypy
+fails without it (`ToolSpec` vs `ToolSpecProtocol` return-type variance); kept. `make check` green
+(389 passed, 5 skipped) after the fix.
+
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
 | P0.1 Project skeleton | done | `uv sync --all-groups && uv run roc --help` | (phase-0) | src/roc package via `uv init --package`, renamed to `roc` |

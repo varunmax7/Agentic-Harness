@@ -240,3 +240,16 @@ def test_runbook_guard_rejects_an_arg_that_violates_a_constraint() -> None:
     )
     with pytest.raises(RunbookViolation):
         guard.assert_step_allowed("RB-01", step, {"evidence": _HOST_EVIDENCE})
+
+
+def test_runbook_guard_rejects_a_step_missing_a_constrained_arg() -> None:
+    guard = _RunbookGuard(load_all_runbooks())
+    step = PlanStep(
+        index=0,
+        kind="action",
+        tool="purge_temp_files",
+        args={"host": "hostA"},  # "path" is constrained by RB-01 but omitted here
+        rationale="x",
+    )
+    with pytest.raises(RunbookViolation, match="missing required arg 'path'"):
+        guard.assert_step_allowed("RB-01", step, {"evidence": _HOST_EVIDENCE})
