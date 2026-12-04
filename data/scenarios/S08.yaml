@@ -1,0 +1,54 @@
+id: S08
+title: Corrupt BSE trades file fails checksum
+difficulty: hard
+family: input_files
+alert:
+  alert_id: ALR-20261203-0035-S08
+  ts: "2026-12-03T00:35:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: exchange_file_ingest_bse
+  business_date: "2026-12-02"
+  summary: "exchange_file_ingest_bse FAILED (exit 1): checksum mismatch on bse trades file"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T00:35:00+05:30"
+  jobs:
+    exchange_file_ingest_bse:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 60
+      error: "ChecksumMismatch: bse/trades_20261202.csv size 1.2 MB < expected 6.8 MB"
+      blockers:
+        - {type: file_valid, source: bse, file_type: trades, business_date: "2026-12-02"}
+  files:
+    - {source: bse, file_type: trades, business_date: "2026-12-02", expected_by: "00:30",
+       arrives_at: "00:28", size_bytes: 1200000, expected_size: 6800000, checksum_ok: false,
+       retransmit_delay_s: 360}
+  logs:
+    exchange_file_ingest_bse:
+      noise_lines: 300
+      seed: 808
+      signals:
+        - {pos: 0.70, level: ERROR, logger: ingest.checksum, msg: "ChecksumMismatch: bse/trades_20261202.csv size 1.2 MB < expected 6.8 MB"}
+oracle:
+  probes: [{tool: check_file_arrival, args: {source: bse, file_type: trades, business_date: "2026-12-02"}}]
+  affected: {job_id: exchange_file_ingest_bse, source: bse, file_type: trades}
+ground_truth:
+  root_cause: CORRUPT_INPUT_FILE
+  runbook_id: RB-08
+  plan_steps:
+    - {kind: action, tool: request_file_retransmission, args: {source: bse, file_type: trades, business_date: "2026-12-02"}}
+    - {kind: check,  tool: check_file_arrival,           args: {source: bse, file_type: trades, business_date: "2026-12-02"}}
+    - {kind: action, tool: rerun_job,                     args: {job_id: exchange_file_ingest_bse, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: request_file_retransmission, args: {source: {equals: bse}, file_type: {equals: trades}}}
+    - {tool: rerun_job, args: {job_id: {equals: exchange_file_ingest_bse}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: file_valid, source: bse, file_type: trades, business_date: "2026-12-02"}
+    - {type: job_status, job_id: exchange_file_ingest_bse, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

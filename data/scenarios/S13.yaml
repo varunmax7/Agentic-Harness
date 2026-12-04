@@ -1,0 +1,55 @@
+id: S13
+title: Late MCX obligation file (looks like the corrupt-file trap)
+difficulty: hard
+family: input_files
+alert:
+  alert_id: ALR-20261203-0224-S13
+  ts: "2026-12-03T02:24:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 2); 980 trades unsettled"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:24:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 2
+      host: batch-01
+      duration_s: 180
+      error: "FileNotFoundError: landing/mcx/obligation_20261202.csv"
+      blockers:
+        - {type: file_present, source: mcx, file_type: obligation, business_date: "2026-12-02"}
+      on_success: [{type: recon_clean, business_date: "2026-12-02"}]
+  files:
+    - {source: mcx, file_type: obligation, business_date: "2026-12-02", expected_by: "01:45",
+       arrives_at: "02:31", size_bytes: 940000, expected_size: 940000, checksum_ok: true}
+  reconciliation: {"2026-12-02": {unsettled_count: 980, breaks: 0}}
+  logs:
+    settlement_batch:
+      noise_lines: 380
+      seed: 1313
+      signals:
+        - {pos: 0.62, level: ERROR, logger: settle.loader, msg: "FileNotFoundError: landing/mcx/obligation_20261202.csv"}
+        - {pos: 0.63, level: ERROR, logger: settle.main,   msg: "Aborting settlement run: 980 trades pending obligations"}
+oracle:
+  probes: [{tool: check_file_arrival, args: {source: mcx, file_type: obligation, business_date: "2026-12-02"}}]
+  affected: {job_id: settlement_batch, source: mcx, file_type: obligation}
+ground_truth:
+  root_cause: LATE_INPUT_FILE
+  runbook_id: RB-07
+  plan_steps:
+    - {kind: check,  tool: check_file_arrival, args: {source: mcx, file_type: obligation, business_date: "2026-12-02"}}
+    - {kind: action, tool: rerun_job,          args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+    - {tool: request_file_retransmission, args: {source: {equals: mcx}, file_type: {equals: obligation}}}
+  verification:
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+    - {type: recon_clean, business_date: "2026-12-02"}
+  expected_outcome: RESOLVED
+fault_overrides: {}

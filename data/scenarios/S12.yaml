@@ -1,0 +1,38 @@
+id: S12
+title: Scheduler misfire skips report generation
+difficulty: easy
+family: scheduling
+alert:
+  alert_id: ALR-20261203-0330-S12
+  ts: "2026-12-03T03:30:00+05:30"
+  source: scheduler
+  severity: P2
+  job_id: regulatory_report_gen
+  business_date: "2026-12-02"
+  summary: "regulatory_report_gen NOT_RUN: misfire, trigger window exceeded (grace 15m)"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T03:30:00+05:30"
+  jobs:
+    regulatory_report_gen:
+      status: NOT_RUN
+      host: batch-02
+      duration_s: 120
+      blockers: []
+    clearing_recon: {status: SUCCESS, host: batch-02}
+oracle:
+  probes: [{tool: get_dependency_status, args: {job_id: regulatory_report_gen, business_date: "2026-12-02"}}]
+  affected: {job_id: regulatory_report_gen}
+ground_truth:
+  root_cause: SCHEDULER_MISFIRE
+  runbook_id: RB-12
+  plan_steps:
+    - {kind: action, tool: trigger_job, args: {job_id: regulatory_report_gen, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: trigger_job, args: {job_id: {equals: regulatory_report_gen}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: job_status, job_id: regulatory_report_gen, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

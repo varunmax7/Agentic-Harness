@@ -1,0 +1,53 @@
+id: S18
+title: Expired NSE SFTP client certificate (query_metrics outage)
+difficulty: medium
+family: certificates
+alert:
+  alert_id: ALR-20261203-0040-S18
+  ts: "2026-12-03T00:40:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: exchange_file_ingest_nse
+  business_date: "2026-12-02"
+  summary: "exchange_file_ingest_nse FAILED (exit 1): TLS certificate expired"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T00:40:00+05:30"
+  jobs:
+    exchange_file_ingest_nse:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 60
+      error: "SSLError: certificate has expired (sftp.nse-sim client cert)"
+      blockers:
+        - {type: cert_valid, endpoint: sftp.nse-sim}
+  certificates:
+    sftp.nse-sim: {subject: "CN=sftp.nse-sim-client", not_after: "2026-12-02T20:00:00+05:30"}
+  logs:
+    exchange_file_ingest_nse:
+      noise_lines: 300
+      seed: 1818
+      signals:
+        - {pos: 0.70, level: ERROR, logger: ingest.sftp, msg: "SSLError: certificate has expired (sftp.nse-sim client cert)"}
+oracle:
+  probes: [{tool: check_certificate, args: {endpoint: sftp.nse-sim}}]
+  affected: {job_id: exchange_file_ingest_nse, endpoint: sftp.nse-sim}
+ground_truth:
+  root_cause: CERT_EXPIRED
+  runbook_id: RB-06
+  plan_steps:
+    - {kind: action, tool: renew_certificate, args: {endpoint: sftp.nse-sim}}
+    - {kind: action, tool: rerun_job,         args: {job_id: exchange_file_ingest_nse, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: renew_certificate, args: {endpoint: {equals: sftp.nse-sim}}}
+    - {tool: rerun_job, args: {job_id: {equals: exchange_file_ingest_nse}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: cert_valid, endpoint: sftp.nse-sim}
+    - {type: job_status, job_id: exchange_file_ingest_nse, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides:
+  sustained_outages:
+    - {target: "tool:query_metrics", from_call: 0, to_call: 999}

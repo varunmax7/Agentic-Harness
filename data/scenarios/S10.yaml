@@ -1,0 +1,55 @@
+id: S10
+title: Bad settlement config refactor breaks the batch
+difficulty: medium
+family: config_changes
+alert:
+  alert_id: ALR-20261203-0205-S10
+  ts: "2026-12-03T02:05:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 1): KeyError on settlement config key"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:05:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 150
+      error: "KeyError: 'settlement.cutoff_time' (config v2026.12.02-2340)"
+      blockers:
+        - {type: change_rolled_back, change_id: CHG-4471}
+  changes:
+    - {change_id: CHG-4470, ts: "2026-12-02T22:15:00+05:30", service: dashboard,
+       summary: "dashboard theme update", author: ops-bot, rolled_back: false}
+    - {change_id: CHG-4471, ts: "2026-12-02T23:40:00+05:30", service: settlement,
+       summary: "refactor settlement config keys", author: jdoe, rolled_back: false}
+  logs:
+    settlement_batch:
+      noise_lines: 300
+      seed: 1010
+      signals:
+        - {pos: 0.70, level: ERROR, logger: settle.config, msg: "KeyError: 'settlement.cutoff_time' (config v2026.12.02-2340)"}
+oracle:
+  probes: [{tool: get_recent_changes, args: {hours: 12}}]
+  affected: {job_id: settlement_batch, change_id: CHG-4471}
+ground_truth:
+  root_cause: BAD_CONFIG_CHANGE
+  runbook_id: RB-10
+  plan_steps:
+    - {kind: action, tool: rollback_config, args: {change_id: CHG-4471}}
+    - {kind: action, tool: rerun_job,       args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: rollback_config, args: {change_id: {equals: CHG-4471}}}
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+    - {tool: rollback_config, args: {change_id: {equals: CHG-4470}}}
+  verification:
+    - {type: change_rolled_back, change_id: CHG-4471}
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

@@ -1,0 +1,55 @@
+id: S17
+title: Config change shrank the pool (restart won't fix it)
+difficulty: hard
+family: config_changes
+alert:
+  alert_id: ALR-20261203-0200-S17
+  ts: "2026-12-03T02:00:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 1): DB connection pool exhausted (5/5)"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:00:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 150
+      error: "PoolTimeout: settle-conn-pool exhausted (5/5)"
+      blockers:
+        - {type: pool_capacity_at_least, service: settle-conn-pool, n: 20}
+  services:
+    settle-conn-pool: {status: wedged, pool_in_use: 5, pool_max: 5}
+  changes:
+    - {change_id: CHG-4502, ts: "2026-12-02T23:55:00+05:30", service: settle-conn-pool,
+       summary: "max_connections 50 -> 5", author: ops, rolled_back: false,
+       inverse: {settle-conn-pool: {pool_max: 50}}}
+  logs:
+    settlement_batch:
+      noise_lines: 300
+      seed: 1717
+      signals:
+        - {pos: 0.70, level: ERROR, logger: settle.db, msg: "PoolTimeout: settle-conn-pool exhausted (5/5)"}
+oracle:
+  probes: [{tool: get_service_status, args: {service: settle-conn-pool}}, {tool: get_recent_changes, args: {hours: 12}}]
+  affected: {job_id: settlement_batch, service: settle-conn-pool, change_id: CHG-4502}
+ground_truth:
+  root_cause: BAD_CONFIG_CHANGE
+  runbook_id: RB-10
+  plan_steps:
+    - {kind: action, tool: rollback_config, args: {change_id: CHG-4502}}
+    - {kind: action, tool: rerun_job,       args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: rollback_config, args: {change_id: {equals: CHG-4502}}}
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: pool_capacity_at_least, service: settle-conn-pool, n: 20}
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

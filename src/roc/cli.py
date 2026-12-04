@@ -3,6 +3,7 @@ import os
 import shutil
 import sys
 from pathlib import Path
+from typing import Any
 
 import httpx
 import typer
@@ -169,9 +170,6 @@ def _stub_app(name: str) -> typer.Typer:
 
 
 for _name in (
-    "scenario",
-    "world",
-    "tools",
     "prompts",
     "llm",
     "run",
@@ -183,3 +181,184 @@ for _name in (
     "serve",
 ):
     _stub_app(_name)
+
+
+# ------------------------------------------------------------- scenario / world / tools (P2)
+
+scenario_app = typer.Typer(no_args_is_help=True)
+app.add_typer(scenario_app, name="scenario")
+world_app = typer.Typer(no_args_is_help=True)
+app.add_typer(world_app, name="world")
+tools_app = typer.Typer(no_args_is_help=True)
+app.add_typer(tools_app, name="tools")
+
+
+def _run_dir(run_id: str) -> Path:
+    return get_settings().var_dir / "runs" / run_id
+
+
+def _root_cause_or_expected(spec: Any) -> str:
+    if spec.ground_truth is not None:
+        return str(spec.ground_truth.root_cause.value)
+    assert spec.expected is not None
+    return f"X: {spec.expected.outcome}"
+
+
+@scenario_app.command("list")
+def scenario_list() -> None:
+    """List every scenario under data/scenarios/."""
+    from roc.knowledge.scenarios import load_all_scenarios
+
+    table = Table(title="scenarios")
+    table.add_column("id")
+    table.add_column("title")
+    table.add_column("difficulty")
+    table.add_column("family")
+    table.add_column("root_cause / expected")
+    for sid, spec in sorted(load_all_scenarios().items()):
+        table.add_row(sid, spec.title, spec.difficulty, spec.family, _root_cause_or_expected(spec))
+    console.print(table)
+
+
+@scenario_app.command("show")
+def scenario_show(scenario_id: str) -> None:
+    """Print one scenario's full parsed contents as JSON."""
+    from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
+
+    spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario_id}.yaml")
+    console.print_json(data=spec.model_dump(mode="json"))
+
+
+@scenario_app.command("validate")
+def scenario_validate(
+    all_: bool = typer.Option(False, "--all", help="Validate every scenario"),
+) -> None:
+    """Validate scenario files: Pydantic schema plus cross-reference checks."""
+    from roc.knowledge.scenarios import validate_all
+
+    if not all_:
+        console.print("[red]pass --all (per-scenario validation isn't wired yet)[/red]")
+        raise typer.Exit(code=1)
+    errors = validate_all()
+    bad = {sid: errs for sid, errs in errors.items() if errs}
+    for sid, errs in bad.items():
+        console.print(f"[red]{sid}[/red]: {errs}")
+    console.print(f"{len(errors) - len(bad)}/{len(errors)} valid")
+    if bad:
+        raise typer.Exit(code=1)
+
+
+@scenario_app.command("solve")
+def scenario_solve(scenario_id: str) -> None:
+    """Apply a scenario's ground-truth plan directly (no agent, no faults) and grade it."""
+    from roc.eval.grader import solve_scenario
+
+    run_dir = _run_dir(f"solve-{scenario_id}")
+    result = solve_scenario(scenario_id, run_dir)
+    console.print_json(data=result.model_dump(mode="json"))
+    if not result.grade.resolved:
+        raise typer.Exit(code=1)
+
+
+@scenario_app.command("catalog")
+def scenario_catalog(
+    md: bool = typer.Option(False, "--md", help="Write docs/testbed.md"),
+) -> None:
+    """Print (or write, with --md) a Markdown catalog of every scenario."""
+    from roc.knowledge.scenarios import load_all_scenarios
+
+    scenarios = load_all_scenarios()
+    lines = [
+        "# Scenario catalog",
+        "",
+        "| ID | Title | Difficulty | Family | Root cause / expected |",
+        "|---|---|---|---|---|",
+    ]
+    for sid, spec in sorted(scenarios.items()):
+        rc = _root_cause_or_expected(spec)
+        lines.append(f"| {sid} | {spec.title} | {spec.difficulty} | {spec.family} | {rc} |")
+    text = "\n".join(lines) + "\n"
+    if md:
+        out = Path("docs/testbed.md")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(text)
+        console.print(f"wrote {out}")
+    else:
+        console.print(text)
+
+
+@world_app.command("load")
+def world_load(scenario_id: str, run: str = typer.Option(..., "--run", help="Run id")) -> None:
+    """Create a fresh world.db for a scenario under var/runs/<run>/."""
+    from datetime import date as date_cls
+
+    from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
+    from roc.mockenv.world import World
+
+    spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario_id}.yaml")
+    business_date = date_cls.fromisoformat(str(spec.alert.business_date))
+    world = World.create(_run_dir(run), spec, business_date=business_date)
+    console.print(
+        f"world created at {_run_dir(run) / 'world.db'}, sim clock now={world.clock.now()}"
+    )
+    world.close()
+
+
+@world_app.command("show")
+def world_show(run: str) -> None:
+    """Print every job's current status for a run's world."""
+    from roc.mockenv.world import JOB_GRAPH, World
+
+    world = World.open(_run_dir(run))
+    table = Table(title=f"world {run}")
+    table.add_column("job_id")
+    table.add_column("status")
+    table.add_column("host")
+    table.add_column("last_run_id")
+    for job_id in JOB_GRAPH:
+        job = world.get_job(job_id)
+        if job:
+            table.add_row(job_id, job["status"], job["host"], job["last_run_id"] or "")
+    console.print(table)
+    console.print(f"sim clock now = {world.clock.now()}")
+    world.close()
+
+
+@tools_app.command("list")
+def tools_list() -> None:
+    """List every registered tool."""
+    from roc.mockenv.registry import REGISTRY
+
+    table = Table(title="tools")
+    table.add_column("name")
+    table.add_column("kind")
+    table.add_column("latency_ms")
+    table.add_column("timeout_s")
+    for name, spec in sorted(REGISTRY.items()):
+        table.add_row(name, spec.kind.value, str(spec.sim_latency_ms), str(spec.timeout_s))
+    console.print(table)
+
+
+@tools_app.command("call")
+def tools_call(
+    tool: str,
+    run: str = typer.Option(..., "--run", help="Run id (world must already be loaded)"),
+    args: str = typer.Option("{}", "--args", help="JSON-encoded tool arguments"),
+    idempotency_key: str | None = typer.Option(
+        None, "--idempotency-key", help="Required for WRITE tools"
+    ),
+) -> None:
+    """Call one tool against a run's world (testbed-level call: no faults, no approvals)."""
+    from roc.mockenv.registry import call_tool
+    from roc.mockenv.world import World
+
+    world = World.open(_run_dir(run))
+    try:
+        parsed_args = json.loads(args)
+        result = call_tool(world, tool, parsed_args, idempotency_key=idempotency_key)
+    except Exception as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    finally:
+        world.close()
+    console.print_json(data=result)

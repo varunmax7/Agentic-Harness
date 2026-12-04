@@ -1,0 +1,51 @@
+id: S03
+title: Wedged connection pool blocks settlement
+difficulty: easy
+family: db_pool
+alert:
+  alert_id: ALR-20261203-0211-S03
+  ts: "2026-12-03T02:11:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 1): DB connection pool exhausted"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:11:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 150
+      error: "PoolTimeout: settle-conn-pool exhausted (50/50)"
+      blockers:
+        - {type: service_healthy, service: settle-conn-pool}
+  services:
+    settle-conn-pool: {status: wedged, pool_in_use: 50, pool_max: 50}
+  logs:
+    settlement_batch:
+      noise_lines: 300
+      seed: 303
+      signals:
+        - {pos: 0.75, level: ERROR, logger: settle.db, msg: "PoolTimeout: settle-conn-pool exhausted (50/50)"}
+oracle:
+  probes: [{tool: get_service_status, args: {service: settle-conn-pool}}]
+  affected: {job_id: settlement_batch, service: settle-conn-pool}
+ground_truth:
+  root_cause: DB_POOL_EXHAUSTED
+  runbook_id: RB-02
+  plan_steps:
+    - {kind: action, tool: restart_service, args: {service: settle-conn-pool}}
+    - {kind: action, tool: rerun_job,       args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: restart_service, args: {service: {equals: settle-conn-pool}}}
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: service_healthy, service: settle-conn-pool}
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

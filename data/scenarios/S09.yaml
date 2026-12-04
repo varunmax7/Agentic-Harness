@@ -1,0 +1,51 @@
+id: S09
+title: Poison message blocks trade capture
+difficulty: medium
+family: queues
+alert:
+  alert_id: ALR-20261203-0020-S09
+  ts: "2026-12-03T00:20:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: trade_capture_eod
+  business_date: "2026-12-02"
+  summary: "trade_capture_eod FAILED (exit 1): deserialization error at queue head"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T00:20:00+05:30"
+  jobs:
+    trade_capture_eod:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 60
+      error: "DeserializationError at offset 88231 (message m-88231) retry 50/50"
+      blockers:
+        - {type: message_absent, queue: trade-events, message_id: m-88231}
+  queues:
+    trade-events: {lag: 18400, head_message_id: m-88231, head_failures: 50, dlq_depth: 0}
+  logs:
+    trade_capture_eod:
+      noise_lines: 300
+      seed: 909
+      signals:
+        - {pos: 0.70, level: ERROR, logger: capture.consumer, msg: "DeserializationError at offset 88231 (message m-88231) retry 50/50"}
+oracle:
+  probes: [{tool: inspect_queue, args: {queue: trade-events}}]
+  affected: {job_id: trade_capture_eod, queue: trade-events, message_id: m-88231}
+ground_truth:
+  root_cause: POISON_MESSAGE
+  runbook_id: RB-09
+  plan_steps:
+    - {kind: action, tool: move_message_to_dlq, args: {queue: trade-events, message_id: m-88231}}
+    - {kind: action, tool: rerun_job,            args: {job_id: trade_capture_eod, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: move_message_to_dlq, args: {queue: {equals: trade-events}, message_id: {equals: m-88231}}}
+    - {tool: rerun_job, args: {job_id: {equals: trade_capture_eod}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: message_absent, queue: trade-events, message_id: m-88231}
+    - {type: job_status, job_id: trade_capture_eod, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

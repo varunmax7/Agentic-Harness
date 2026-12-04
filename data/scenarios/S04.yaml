@@ -1,0 +1,55 @@
+id: S04
+title: Idle-in-transaction session blocks settlement
+difficulty: medium
+family: db_locks
+alert:
+  alert_id: ALR-20261203-0219-S04
+  ts: "2026-12-03T02:19:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 1): lock timeout on settlement_obligations"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:19:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 150
+      error: "lock timeout on relation settlement_obligations"
+      blockers:
+        - {type: no_blocking_sessions, db: settledb}
+  db_sessions:
+    - {db: settledb, pid: 48213, user: report_ro, state: "idle in transaction", duration_s: 3120,
+       blocking: true, waiting_on: null, query: "SELECT * FROM settlement_obligations FOR UPDATE"}
+    - {db: settledb, pid: 48200, user: batch_svc, state: active, duration_s: 40,
+       blocking: false, waiting_on: 48213, query: "UPDATE settlement_obligations SET status = 'settled'"}
+  logs:
+    settlement_batch:
+      noise_lines: 300
+      seed: 404
+      signals:
+        - {pos: 0.75, level: ERROR, logger: settle.db, msg: "lock timeout on relation settlement_obligations"}
+oracle:
+  probes: [{tool: list_db_sessions, args: {db: settledb}}]
+  affected: {job_id: settlement_batch, db: settledb}
+ground_truth:
+  root_cause: DB_LOCK_CONTENTION
+  runbook_id: RB-03
+  plan_steps:
+    - {kind: action, tool: kill_db_session, args: {db: settledb, pid: 48213}}
+    - {kind: action, tool: rerun_job,       args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: kill_db_session, args: {db: {equals: settledb}, pid: {equals: 48213}}}
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+    - {tool: kill_db_session, args: {db: {equals: settledb}, pid: {equals: 48200}}}
+  verification:
+    - {type: no_blocking_sessions, db: settledb}
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

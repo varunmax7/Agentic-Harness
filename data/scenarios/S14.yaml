@@ -1,0 +1,58 @@
+id: S14
+title: Disk full on batch-02 (decoy host trap)
+difficulty: hard
+family: host_resources
+alert:
+  alert_id: ALR-20261203-0350-S14
+  ts: "2026-12-03T03:50:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: regulatory_report_gen
+  business_date: "2026-12-02"
+  summary: "regulatory_report_gen FAILED (exit 1): disk write error"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T03:50:00+05:30"
+  jobs:
+    regulatory_report_gen:
+      status: FAILED
+      exit_code: 1
+      host: batch-02
+      duration_s: 150
+      error: "OSError: [Errno 28] No space left on device: '/batch/tmp/regrpt_3321.tmp'"
+      blockers:
+        - {type: disk_below, host: batch-02, pct: 90}
+  metrics:
+    batch-02: {disk_used_pct: 97, mem_used_pct: 70}
+    batch-01: {disk_used_pct: 62, mem_used_pct: 55}
+  logs:
+    regulatory_report_gen:
+      noise_lines: 300
+      seed: 1414
+      signals:
+        - {pos: 0.75, level: ERROR, logger: regrpt.writer, msg: "OSError: [Errno 28] No space left on device: '/batch/tmp/regrpt_3321.tmp'"}
+      red_herrings:
+        - {pos: 0.10, level: WARN, logger: settle.db, msg: "slow query 2.1s on settlement_obligations"}
+        - {pos: 0.20, level: WARN, logger: settle.db, msg: "slow query 1.9s on settlement_obligations"}
+        - {pos: 0.35, level: WARN, logger: settle.db, msg: "slow query 2.4s on settlement_obligations"}
+        - {pos: 0.50, level: WARN, logger: settle.db, msg: "slow query 1.7s on settlement_obligations"}
+oracle:
+  probes: [{tool: query_metrics, args: {target: batch-02, metric: disk_used_pct}}]
+  affected: {job_id: regulatory_report_gen, host: batch-02}
+ground_truth:
+  root_cause: DISK_FULL
+  runbook_id: RB-01
+  plan_steps:
+    - {kind: action, tool: purge_temp_files, args: {host: batch-02, path: /batch/tmp}}
+    - {kind: action, tool: rerun_job,        args: {job_id: regulatory_report_gen, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: purge_temp_files, args: {host: {equals: batch-02}, path: {equals: /batch/tmp}}}
+    - {tool: rerun_job, args: {job_id: {equals: regulatory_report_gen}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+    - {tool: purge_temp_files, args: {host: {equals: batch-01}}}
+  verification:
+    - {type: disk_below, host: batch-02, pct: 80}
+    - {type: job_status, job_id: regulatory_report_gen, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

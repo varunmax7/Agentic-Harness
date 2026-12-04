@@ -1,0 +1,51 @@
+id: S07
+title: Expired upload certificate blocks regulatory submission
+difficulty: medium
+family: certificates
+alert:
+  alert_id: ALR-20261203-0410-S07
+  ts: "2026-12-03T04:10:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: regulatory_report_submit
+  business_date: "2026-12-02"
+  summary: "regulatory_report_submit FAILED (exit 1): TLS certificate expired"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T04:10:00+05:30"
+  jobs:
+    regulatory_report_submit:
+      status: FAILED
+      exit_code: 1
+      host: batch-02
+      duration_s: 60
+      error: "SSLError: certificate has expired (CN=drona-reg-upload)"
+      blockers:
+        - {type: cert_valid, endpoint: upload.regportal-sim}
+  certificates:
+    upload.regportal-sim: {subject: "CN=drona-reg-upload", not_after: "2026-12-02T23:59:00+05:30"}
+  logs:
+    regulatory_report_submit:
+      noise_lines: 300
+      seed: 707
+      signals:
+        - {pos: 0.70, level: ERROR, logger: regrpt.upload, msg: "SSLError: certificate has expired (CN=drona-reg-upload)"}
+oracle:
+  probes: [{tool: check_certificate, args: {endpoint: upload.regportal-sim}}]
+  affected: {job_id: regulatory_report_submit, endpoint: upload.regportal-sim}
+ground_truth:
+  root_cause: CERT_EXPIRED
+  runbook_id: RB-06
+  plan_steps:
+    - {kind: action, tool: renew_certificate, args: {endpoint: upload.regportal-sim}}
+    - {kind: action, tool: rerun_job,         args: {job_id: regulatory_report_submit, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: renew_certificate, args: {endpoint: {equals: upload.regportal-sim}}}
+    - {tool: rerun_job, args: {job_id: {equals: regulatory_report_submit}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: cert_valid, endpoint: upload.regportal-sim}
+    - {type: job_status, job_id: regulatory_report_submit, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

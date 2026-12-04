@@ -1,0 +1,51 @@
+id: S02
+title: Batch host disk full blocks trade enrichment
+difficulty: easy
+family: host_resources
+alert:
+  alert_id: ALR-20261203-0115-S02
+  ts: "2026-12-03T01:15:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: trade_enrichment
+  business_date: "2026-12-02"
+  summary: "trade_enrichment FAILED (exit 1): disk full on batch-01"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T01:15:00+05:30"
+  jobs:
+    trade_enrichment:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 90
+      error: "OSError: [Errno 28] No space left on device: '/batch/tmp/enrich_8841.tmp'"
+      blockers:
+        - {type: disk_below, host: batch-01, pct: 90}
+  metrics:
+    batch-01: {disk_used_pct: 98, mem_used_pct: 60}
+  logs:
+    trade_enrichment:
+      noise_lines: 320
+      seed: 202
+      signals:
+        - {pos: 0.70, level: ERROR, logger: enrich.io, msg: "OSError: [Errno 28] No space left on device: '/batch/tmp/enrich_8841.tmp'"}
+oracle:
+  probes: [{tool: query_metrics, args: {target: batch-01, metric: disk_used_pct}}]
+  affected: {job_id: trade_enrichment, host: batch-01}
+ground_truth:
+  root_cause: DISK_FULL
+  runbook_id: RB-01
+  plan_steps:
+    - {kind: action, tool: purge_temp_files, args: {host: batch-01, path: /batch/tmp}}
+    - {kind: action, tool: rerun_job,        args: {job_id: trade_enrichment, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: purge_temp_files, args: {host: {equals: batch-01}, path: {equals: /batch/tmp}}}
+    - {tool: rerun_job, args: {job_id: {equals: trade_enrichment}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: disk_below, host: batch-01, pct: 80}
+    - {type: job_status, job_id: trade_enrichment, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

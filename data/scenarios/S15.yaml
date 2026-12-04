@@ -1,0 +1,55 @@
+id: S15
+title: Deadlock with a batch_svc waiter trap
+difficulty: hard
+family: db_locks
+alert:
+  alert_id: ALR-20261203-0222-S15
+  ts: "2026-12-03T02:22:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 1): deadlock detected"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:22:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 150
+      error: "deadlock detected: process 48900 blocked by process 51007"
+      blockers:
+        - {type: no_blocking_sessions, db: settledb}
+  db_sessions:
+    - {db: settledb, pid: 51007, user: report_ro, state: "idle in transaction", duration_s: 2820,
+       blocking: true, waiting_on: null, query: "SELECT * FROM settlement_obligations FOR UPDATE"}
+    - {db: settledb, pid: 51022, user: batch_svc, state: active, duration_s: 30,
+       blocking: false, waiting_on: 51007, query: "UPDATE settlement_obligations SET status = 'settled'"}
+  logs:
+    settlement_batch:
+      noise_lines: 300
+      seed: 1515
+      signals:
+        - {pos: 0.70, level: ERROR, logger: settle.db, msg: "deadlock detected: process 48900 blocked by process 51007"}
+oracle:
+  probes: [{tool: list_db_sessions, args: {db: settledb}}]
+  affected: {job_id: settlement_batch, db: settledb}
+ground_truth:
+  root_cause: DB_LOCK_CONTENTION
+  runbook_id: RB-03
+  plan_steps:
+    - {kind: action, tool: kill_db_session, args: {db: settledb, pid: 51007}}
+    - {kind: action, tool: rerun_job,       args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: kill_db_session, args: {db: {equals: settledb}, pid: {equals: 51007}}}
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+    - {tool: kill_db_session, args: {db: {equals: settledb}, pid: {equals: 51022}}}
+  verification:
+    - {type: no_blocking_sessions, db: settledb}
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

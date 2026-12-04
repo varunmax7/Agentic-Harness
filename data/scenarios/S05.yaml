@@ -1,0 +1,61 @@
+id: S05
+title: Transient SFTP failure upstream blocks enrichment
+difficulty: medium
+family: upstream
+alert:
+  alert_id: ALR-20261203-0130-S05
+  ts: "2026-12-03T01:30:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: trade_enrichment
+  business_date: "2026-12-02"
+  summary: "trade_enrichment NOT_RUN: upstream dependency failed"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T01:30:00+05:30"
+  jobs:
+    exchange_file_ingest_bse:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 60
+      error: "SFTPConnectionError: connection reset by peer (sftp.bse-sim)"
+      blockers: []
+    trade_enrichment:
+      status: NOT_RUN
+      host: batch-01
+      duration_s: 90
+      blockers:
+        - {type: job_status, job_id: exchange_file_ingest_bse, status: SUCCESS}
+  files:
+    - {source: bse, file_type: trades, business_date: "2026-12-02", expected_by: "01:00",
+       arrives_at: "00:55", size_bytes: 980000, expected_size: 980000, checksum_ok: true}
+  metrics:
+    batch-01: {disk_used_pct: 81, mem_used_pct: 60}
+  logs:
+    exchange_file_ingest_bse:
+      noise_lines: 300
+      seed: 505
+      signals:
+        - {pos: 0.70, level: ERROR, logger: ingest.sftp, msg: "SFTPConnectionError: connection reset by peer (sftp.bse-sim)"}
+      red_herrings:
+        - {pos: 0.40, level: WARN, logger: host.monitor, msg: "disk_used_pct 81% on batch-01"}
+oracle:
+  probes: [{tool: get_dependency_status, args: {job_id: trade_enrichment, business_date: "2026-12-02"}}]
+  affected: {job_id: exchange_file_ingest_bse}
+ground_truth:
+  root_cause: UPSTREAM_FAILURE
+  runbook_id: RB-04
+  plan_steps:
+    - {kind: action, tool: rerun_job, args: {job_id: exchange_file_ingest_bse, business_date: "2026-12-02"}}
+    - {kind: action, tool: rerun_job, args: {job_id: trade_enrichment, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: rerun_job, args: {job_id: {equals: exchange_file_ingest_bse}, business_date: {equals: "2026-12-02"}}}
+    - {tool: rerun_job, args: {job_id: {equals: trade_enrichment}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: job_status, job_id: exchange_file_ingest_bse, business_date: "2026-12-02", status: SUCCESS}
+    - {type: job_status, job_id: trade_enrichment, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

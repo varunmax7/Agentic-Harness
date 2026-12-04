@@ -1,0 +1,55 @@
+id: S19
+title: Late BSE obligation file (primary LLM outage)
+difficulty: medium
+family: input_files
+alert:
+  alert_id: ALR-20261203-0213-S19
+  ts: "2026-12-03T02:13:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-12-02"
+  summary: "settlement_batch FAILED (exit 2); 1,100 trades unsettled"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T02:13:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 2
+      host: batch-01
+      duration_s: 180
+      error: "FileNotFoundError: landing/bse/obligation_20261202.csv"
+      blockers:
+        - {type: file_present, source: bse, file_type: obligation, business_date: "2026-12-02"}
+      on_success: [{type: recon_clean, business_date: "2026-12-02"}]
+  files:
+    - {source: bse, file_type: obligation, business_date: "2026-12-02", expected_by: "01:40",
+       arrives_at: "02:20", size_bytes: 1700000, expected_size: 1700000, checksum_ok: true}
+  reconciliation: {"2026-12-02": {unsettled_count: 1100, breaks: 0}}
+  logs:
+    settlement_batch:
+      noise_lines: 380
+      seed: 1919
+      signals:
+        - {pos: 0.62, level: ERROR, logger: settle.loader, msg: "FileNotFoundError: landing/bse/obligation_20261202.csv"}
+        - {pos: 0.63, level: ERROR, logger: settle.main,   msg: "Aborting settlement run: 1100 trades pending obligations"}
+oracle:
+  probes: [{tool: check_file_arrival, args: {source: bse, file_type: obligation, business_date: "2026-12-02"}}]
+  affected: {job_id: settlement_batch, source: bse, file_type: obligation}
+ground_truth:
+  root_cause: LATE_INPUT_FILE
+  runbook_id: RB-07
+  plan_steps:
+    - {kind: check,  tool: check_file_arrival, args: {source: bse, file_type: obligation, business_date: "2026-12-02"}}
+    - {kind: action, tool: rerun_job,          args: {job_id: settlement_batch, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-12-02", status: SUCCESS}
+    - {type: recon_clean, business_date: "2026-12-02"}
+  expected_outcome: RESOLVED
+fault_overrides:
+  llm_primary_outage: true

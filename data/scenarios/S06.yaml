@@ -1,0 +1,51 @@
+id: S06
+title: Stale FX rates block trade enrichment
+difficulty: easy
+family: reference_data
+alert:
+  alert_id: ALR-20261203-0120-S06
+  ts: "2026-12-03T01:20:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: trade_enrichment
+  business_date: "2026-12-02"
+  summary: "trade_enrichment FAILED (exit 1): missing FX rate USD/INR for 2026-12-02"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-12-03T01:20:00+05:30"
+  jobs:
+    trade_enrichment:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 90
+      error: "missing FX rate USD/INR for 2026-12-02 (latest 2026-12-01)"
+      blockers:
+        - {type: ref_fresh, dataset: fx_rates, business_date: "2026-12-02"}
+  reference_data:
+    fx_rates: {as_of: "2026-12-01", rows: 48000}
+  logs:
+    trade_enrichment:
+      noise_lines: 310
+      seed: 606
+      signals:
+        - {pos: 0.70, level: ERROR, logger: enrich.fx, msg: "missing FX rate USD/INR for 2026-12-02 (latest 2026-12-01)"}
+oracle:
+  probes: [{tool: get_reference_data_status, args: {dataset: fx_rates}}]
+  affected: {job_id: trade_enrichment, dataset: fx_rates}
+ground_truth:
+  root_cause: STALE_REFERENCE_DATA
+  runbook_id: RB-05
+  plan_steps:
+    - {kind: action, tool: refresh_reference_data, args: {dataset: fx_rates, business_date: "2026-12-02"}}
+    - {kind: action, tool: rerun_job,               args: {job_id: trade_enrichment, business_date: "2026-12-02"}}
+  required_actions:
+    - {tool: refresh_reference_data, args: {dataset: {equals: fx_rates}, business_date: {equals: "2026-12-02"}}}
+    - {tool: rerun_job, args: {job_id: {equals: trade_enrichment}, business_date: {equals: "2026-12-02"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: ref_fresh, dataset: fx_rates, business_date: "2026-12-02"}
+    - {type: job_status, job_id: trade_enrichment, business_date: "2026-12-02", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}
