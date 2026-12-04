@@ -11,7 +11,8 @@ dependency-free slice — P5.1 (state/status machine) and the pure half of P5.5 
 stopped there. **Open follow-up for whoever resumes P5:** `InvalidTransition` in `roc/graph/state.py`
 is a local exception, not a `HarnessError` subclass, because `roc.harness.errors` doesn't exist on
 this branch yet; reconcile it (and build `roc/graph/deps.py`, `nodes/*.py`, `build.py`, P5.6 runner)
-once P3 and P4 gate.
+once P3 and P4 gate. spec-auditor confirmed P5.1/P5.5 clean against §9.7.1/§9.7.2/§9.7.4 and I5/I14
+(2026-12-04): every field, transition and routing edge matches the spec; no correctness findings.
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
