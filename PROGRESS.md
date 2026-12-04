@@ -1,5 +1,17 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last gate passed: P2 · Next step: P4.1
+Current phase: P4 (P3 in parallel on branch `phase-3`; P5 in parallel on branch `phase-5`, other sessions) · Last gate passed: P2 · Next step: P4.1
+
+## P5 (branch `phase-5`, parallel session)
+P5 depends on `roc.harness.{executor,approvals,audit,telemetry}` (P3) and `roc.harness.{llm,prompts}`
+(P4) via `HarnessDeps` — neither had landed on `main` when this branch started (phase-3 had only
+P3.1–P3.2; phase-4 was unstarted). Per implementation.md §7 ("P3 must land before P4–P7 start in
+parallel") and the `/phase` skill's own gate check, building P5.2–P5.4 (deps, node wrapper, nodes)
+now would be against stubs and likely need rework once the real modules land. Built only the
+dependency-free slice — P5.1 (state/status machine) and the pure half of P5.5 (`routing.py`) — and
+stopped there. **Open follow-up for whoever resumes P5:** `InvalidTransition` in `roc/graph/state.py`
+is a local exception, not a `HarnessError` subclass, because `roc.harness.errors` doesn't exist on
+this branch yet; reconcile it (and build `roc/graph/deps.py`, `nodes/*.py`, `build.py`, P5.6 runner)
+once P3 and P4 gate.
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
@@ -21,6 +33,8 @@ Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last 
 | P2.7 Fault injector | done | `tests/testbed/test_faults.py` | (this commit) | `roc/mockenv/faults.py`: pure `(seed, run_key, target, call_index, profile)` decisions; rate 0.2979 over 10k draws at 0.30; not wired into any caller yet |
 | P2.8 Grader and solvability | done | `tests/testbed/test_scenarios.py` | (this commit) | `roc/eval/grader.py`: `grade_run` (§9.13.1 six-point rule), `solve_scenario`; `roc scenario solve <id>`; 20/20 S-scenarios resolve |
 | P2.9 CLI | done | manual + Gate P2 proof command | (this commit) | `roc scenario {list,show,validate,solve,catalog}`, `roc world {load,show}`, `roc tools {list,call}` |
+| P5.1 State and status machine | done | `tests/unit/graph/test_state.py` (45) | (this commit, branch `phase-5`) | `roc/graph/state.py`: `IncidentState` TypedDict, `ALLOWED_TRANSITIONS`, `assert_transition()`; local `InvalidTransition` pending reconciliation with `HarnessError` (see note above) |
+| P5.5 Routing (partial) | done | `tests/unit/graph/test_routing.py` (31) | (this commit, branch `phase-5`) | `roc/graph/routing.py`: every §9.7.4 edge as a pure `(state, config) -> next_node` function; `build.py` deferred until nodes exist |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
