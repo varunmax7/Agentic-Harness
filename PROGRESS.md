@@ -1,5 +1,5 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last gate passed: P2 · Next step: P4.1
+Current phase: P4, built on branch `phase-4` (worktree `.claude/worktrees/phase-4`, off main post-P2) while P3 builds in parallel on branch `phase-3` (another session's worktree, off pre-P2 main) · Last gate passed: P2 · Next: merge phase-3 + phase-4 into main, then P5.1
 
 | Step | Status | Tests | Commit | Notes |
 |------|--------|-------|--------|-------|
@@ -21,11 +21,21 @@ Current phase: P4 (P3 in parallel on branch `phase-3`, another session) · Last 
 | P2.7 Fault injector | done | `tests/testbed/test_faults.py` | (this commit) | `roc/mockenv/faults.py`: pure `(seed, run_key, target, call_index, profile)` decisions; rate 0.2979 over 10k draws at 0.30; not wired into any caller yet |
 | P2.8 Grader and solvability | done | `tests/testbed/test_scenarios.py` | (this commit) | `roc/eval/grader.py`: `grade_run` (§9.13.1 six-point rule), `solve_scenario`; `roc scenario solve <id>`; 20/20 S-scenarios resolve |
 | P2.9 CLI | done | manual + Gate P2 proof command | (this commit) | `roc scenario {list,show,validate,solve,catalog}`, `roc world {load,show}`, `roc tools {list,call}` |
+| P4.1 Prompt registry | done | `tests/unit/harness/test_prompts.py` | (this commit) | `roc/harness/prompts.py`: loads/validates `prompts/<id>/<ver>.yaml`, Jinja2 `StrictUndefined` render, auto-injected `output_schema_json`, `prompt_hash` |
+| P4.2 v1 prompts | done | `tests/unit/harness/test_prompts.py` (80 render cases: 4 prompts × 20 S-scenarios) | (this commit) | `prompts/{triage,diagnose,plan,report}/v1.yaml` |
+| P4.3 Router factory | done | `tests/unit/harness/test_llm_router.py` | (this commit) | `roc/harness/llm_router.py`: live (real `models.yaml` roles) vs oracle/mock (dummy `openai/oracle-*` deployments); healing on/off fallback config |
+| P4.4 Gateway | done | `tests/unit/harness/test_llm.py` | (this commit) | `roc/harness/llm.py`: `LLMGateway.structured()`, strict `json.loads` + Pydantic validation (no repair — that's P8/P9); `roc/harness/oracle.py` (§9.10.5); soft-imports `roc.harness.telemetry`/`audit` via `importlib` (no-op until P3 lands) |
+| P4.5 Tests | done | `make check` → 253 passed, 5 skipped | (this commit) | every v1 prompt renders for all 20 S-scenarios; oracle outputs validate for every prompt × scenario pair; mock-queue round trip; healing-off router has no fallbacks |
+
+Scope note: `roc/harness/prompt_fixtures.py` is a **fixture-only** stand-in for P5's `gather_evidence` node and P7's context digest (it calls `roc.mockenv.registry.call_tool` directly, the same testbed-level path P2's CLI uses — not the real executor). P5/P7 should replace its callers, not extend it.
+
+Parallel-build note: P3 (harness foundation — `db.py`, `audit.py`, `approvals.py`, `action_log.py`, `telemetry.py`, `executor.py`) was built concurrently by another session in worktree `.claude/worktrees/phase-3` (branch `phase-3`, off pre-P2 `main`). `src/roc/harness/errors.py` was coordinated byte-for-byte between both branches so it merges cleanly. `telemetry.py`/`audit.py` were intentionally left untouched here; `llm.py` resolves them via `importlib` at runtime with a no-op fallback, so P4 works standalone now and picks up real tracing/audit automatically once `phase-3` merges — no code change needed on this side.
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
 - Gate P1 — PASS: `make check` green (36 tests); `roc config show --faults f30 --healing off` prints merged config + `config_hash`; `roc schema export` writes 25 schemas (≥ 15 required); `git tag phase-1`.
 - Gate P2 — PASS: `make check` green (139 passed, 5 skipped); `uv run roc scenario validate --all` → 25/25 valid; `uv run pytest tests/testbed -q` green, 20/20 S-scenarios solvable; `uv run roc world load S01 --run demo && uv run roc tools call fetch_logs --run demo --args '{"job_id":"settlement_batch"}'` → 383 lines including the `FileNotFoundError` signal; `docs/architecture.md` and `docs/testbed.md` written; spec-auditor subagent independently confirmed all P2.1–P2.9 criteria and invariants I3/I6/I7/I10/I12 MET. User signed off 2026-12-04; `data/.frozen` created, `git tag phase-2`.
+- Gate P4 — PASS (built on branch `phase-4`, not yet merged to `main`): `make check` green (253 passed, 5 skipped, mypy strict clean on `roc.harness.*`); `ROC_LLM_MODE=oracle uv run roc prompts render diagnose@v1 --scenario S01` renders successfully; invariant checks — only `llm.py`/`llm_router.py` import `litellm` (I1), zero `time.sleep` in `src/roc` (I6, pre-existing from P2). `uv run roc llm ping` (manual, needs real API keys) not run in this environment — leave for the user/CI with keys configured. `git tag phase-4` withheld until this branch merges with `phase-3` into `main`.
 
 ## Decisions (ADRs)
 ## Open issues
