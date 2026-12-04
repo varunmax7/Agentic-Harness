@@ -1,0 +1,13 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env: {ROC_LLM_MODE: oracle, ROC_TRACING: jsonl, ROC_EMBEDDINGS: hash, LANGGRAPH_STRICT_MSGPACK: "true"}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6        # bump to the current major
+      - run: uv sync --all-groups
+      - run: make check
+      - run: make test-crash
+      - run: uv run roc eval matrix --faults f30 --healing on,off --seed 42 --run-set ci && uv run roc eval gate --run-set ci --oracle

@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(uv run *)", "Bash(uv sync *)", "Bash(uv add *)", "Bash(uv lock *)",
+      "Bash(make *)", "Bash(git status)", "Bash(git diff *)", "Bash(git add *)",
+      "Bash(git commit *)", "Bash(git tag *)", "Bash(git log *)",
+      "Bash(npm --prefix console *)", "Bash(docker compose *)"
+    ],
+    "deny": ["Read(./.env)", "Bash(rm -rf *)"]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {"matcher": "Edit|Write",
+       "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/protect-frozen.sh"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "Edit|Write",
+       "hooks": [{"type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/format-python.sh"}]}
+    ]
+  }
+}

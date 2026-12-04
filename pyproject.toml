@@ -1,0 +1,49 @@
+[project]
+name = "resilient-ops-copilot"
+version = "0.1.0"
+description = "Resilient Ops Copilot — agentic harness engineering capstone"
+requires-python = ">=3.11"
+dependencies = [
+  "langgraph>=1.2", "langgraph-checkpoint-sqlite", "litellm", "chromadb",
+  "pydantic>=2.7", "pydantic-settings", "tenacity", "json-repair", "jinja2", "pyyaml",
+  "typer", "rich", "httpx",
+  "arize-phoenix-otel>=0.16", "openinference-instrumentation-langchain",
+  "openinference-instrumentation-litellm", "opentelemetry-sdk",
+  "matplotlib", "fastapi", "uvicorn[standard]", "sse-starlette",
+]
+
+[project.scripts]
+roc = "roc.cli:app"
+
+[dependency-groups]
+dev = ["pytest", "pytest-cov", "pytest-timeout", "hypothesis", "ruff", "mypy", "types-PyYAML", "pre-commit"]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/roc"]                     # package name differs from the project name
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.mypy]
+python_version = "3.12"
+
+[[tool.mypy.overrides]]
+module = ["roc.domain.*", "roc.harness.*", "roc.graph.*"]
+strict = true
+
+[tool.pytest.ini_options]
+markers = [
+  "crash: crash-resume tests that spawn and kill subprocesses",
+  "llm: tests that require a real network call to an LLM provider",
+  "slow: tests that are slow to run and excluded from the fast suite",
+  "integration: tests that exercise multiple components together",
+]
+timeout = 120
