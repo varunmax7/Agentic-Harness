@@ -18,6 +18,7 @@ Current phase: P3 · Last gate passed: P1 · Next step: P3.2
 | P1.5 Tests | done | `make check` → 36 passed | (this commit) | fixtures, ID determinism, canonical JSON key-order independence, overlay precedence, schema snapshot |
 | P3.1 harness.db | done | `tests/unit/harness/test_db.py` | (this commit) | `roc/harness/db.py`: WAL mode, `schema_version`, `runs`/`incidents`/`approvals`/`action_log`/`audit_events` via `CREATE TABLE IF NOT EXISTS`, `begin_immediate()` context manager |
 | P3.2 Audit log | done | `tests/unit/harness/test_audit.py` → 8 passed | (this commit) | `roc/harness/audit.py`: hash-chained `emit`/`verify`/`tail`/`export`; `roc audit tail\|verify\|export` CLI; manually confirmed `roc audit verify` → OK on 100 synthetic events |
+| P3.3 Approvals + action log | done | `tests/unit/harness/test_approvals.py`, `test_action_log.py` → 13 passed | (this commit) | `roc/harness/approvals.py` (pure `build_request`, `ApprovalsStore`: `ensure_requested`/`get_decision`/`record_decision`/`is_approved`/`pending_for`, all backed by the approvals table per I9) + `roc/harness/action_log.py` (`ActionLog.start`/`finish`/`get`) |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.

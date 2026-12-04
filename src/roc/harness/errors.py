@@ -36,6 +36,14 @@ class ToolResultInvalid(HarnessError):
         self.tool = tool
 
 
+class ApprovalNotFound(HarnessError):
+    """record_decision() was called for an approval that was never requested."""
+
+    def __init__(self, approval_id: str) -> None:
+        super().__init__(f"approval not requested: {approval_id}")
+        self.approval_id = approval_id
+
+
 class AuditTampered(HarnessError):
     """audit_events.verify() found a broken hash link."""
 
