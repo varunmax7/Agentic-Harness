@@ -55,14 +55,24 @@ _ROW_COLUMNS = (
 
 
 class AuditCtx(Protocol):
-    """The subset of a run context an audit event needs. RunCtx satisfies this structurally."""
+    """The subset of a run context an audit event needs. RunCtx satisfies this structurally.
 
-    run_id: str | None
-    thread_id: str | None
-    incident_id: str | None
-    trace_id: str | None
-    span_id: str | None
-    sim_ts: str | None
+    Declared as read-only properties (not plain attributes) so a frozen dataclass like
+    RunCtx — whose attributes are read-only — satisfies this Protocol under mypy.
+    """
+
+    @property
+    def run_id(self) -> str | None: ...
+    @property
+    def thread_id(self) -> str | None: ...
+    @property
+    def incident_id(self) -> str | None: ...
+    @property
+    def trace_id(self) -> str | None: ...
+    @property
+    def span_id(self) -> str | None: ...
+    @property
+    def sim_ts(self) -> str | None: ...
 
 
 @dataclass(frozen=True)
