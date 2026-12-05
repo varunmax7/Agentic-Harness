@@ -2,11 +2,13 @@ import json
 import os
 import shutil
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 import httpx
 import typer
+from langgraph.checkpoint.sqlite import SqliteSaver
 from pydantic import BaseModel
 from rich.console import Console
 from rich.live import Live
@@ -171,8 +173,6 @@ def _stub_app(name: str) -> typer.Typer:
 
 
 for _name in (
-    "resume",
-    "approvals",
     "memory",
     "eval",
     "serve",
@@ -569,6 +569,10 @@ def _run_one(
         llm_mode="mock" if malformed else llm_mode,  # type: ignore[arg-type]
         faults=faults,
     )
+    # Printed before anything can go wrong: if the run crashes or pauses, this is the handle
+    # `roc resume` needs, and it is the only way to get it for a process that died.
+    console.print(f"thread_id={run_cfg.thread_id}")
+
     deps = build_deps(run_cfg, mock_responses=_malformed_llm_queues() if malformed else None)
 
     table = Table(title=f"{scenario_id} — {spec.title}")
@@ -643,6 +647,9 @@ def run_cmd(
     llm_mode: str | None = typer.Option(
         None, "--llm-mode", help="live | oracle | mock (default: ROC_LLM_MODE)"
     ),
+    interactive: bool = typer.Option(
+        False, "--interactive", help="With --approver human: ask for the decision inline"
+    ),
 ) -> None:
     """Run one incident (live timeline) or a batch of them (summary table)."""
     from roc.knowledge.scenarios import load_all_scenarios
@@ -664,6 +671,22 @@ def run_cmd(
             f"[{_TERMINAL_STYLES.get(result.status.value, 'white')}]{result.status.value}[/] "
             f"· thread {result.thread_id}"
         )
+        if result.status.value == "AWAITING_APPROVAL":
+            # P6.2: a human has to decide, so show them what they are deciding and the exact
+            # command to decide it with. The run is checkpointed; nothing is lost by exiting.
+            conn = _harness_conn()
+            try:
+                from roc.harness.approvals import ApprovalsStore
+
+                request = ApprovalsStore(conn).pending_for(result.thread_id)
+            finally:
+                conn.close()
+            if request is not None:
+                _print_approval_card(request.model_dump(mode="json"), approve_hint=True)
+                if interactive:
+                    _decide_interactively(request.approval_id)
+                    raise typer.Exit(code=0)
+            raise typer.Exit(code=0)
         raise typer.Exit(code=0 if result.status.value in ("RESOLVED", "ESCALATED") else 1)
 
     batch = scenarios or ""
@@ -731,3 +754,322 @@ def graph_draw(
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(mermaid, encoding="utf-8")
     console.print(f"wrote {out_path} ({len(mermaid.splitlines())} lines)")
+
+
+# ------------------------------------------- approvals / resume / state / halt (P6.2, P6.3, P6.5)
+
+approvals_app = typer.Typer(no_args_is_help=True, help="Inspect pending and decided approvals.")
+app.add_typer(approvals_app, name="approvals")
+state_app = typer.Typer(no_args_is_help=True, help="Inspect a thread's checkpointed state.")
+app.add_typer(state_app, name="state")
+
+
+def _harness_conn() -> Any:
+    from roc.harness.db import connect
+
+    return connect(_harness_db_path())
+
+
+def _print_approval_card(request: dict[str, Any], *, approve_hint: bool) -> None:
+    """What a human needs in order to decide: the diagnosis, the runbook, every write with its
+    args and risk, the checks that gate them, the evidence behind it, and the rollback."""
+    console.print(f"\n[bold]Approval required[/bold] — {request['approval_id']}")
+    console.print(f"incident {request['incident_id']} · plan {request['plan_id']}")
+    console.print(f"runbook  {request['runbook_id']}")
+    console.print(f"\n[bold]Diagnosis[/bold]\n{request.get('diagnosis_summary') or '(none)'}")
+
+    actions = Table(title="write actions (each bound to its own action hash)")
+    for column in ("#", "tool", "args", "risk", "action hash"):
+        actions.add_column(column)
+    for action in request.get("actions", []):
+        actions.add_row(
+            str(action["step_index"]),
+            action["tool"],
+            json.dumps(action["args"], sort_keys=True),
+            action["risk"],
+            action["action_hash"][:12] + "…",
+        )
+    console.print(actions)
+
+    checks = request.get("checks") or []
+    if checks:
+        table = Table(title="checks that must hold first")
+        for column in ("#", "tool", "args", "until"):
+            table.add_column(column)
+        for check in checks:
+            table.add_row(
+                str(check["index"]),
+                check["tool"],
+                json.dumps(check["args"], sort_keys=True),
+                json.dumps(check.get("until"), sort_keys=True),
+            )
+        console.print(table)
+
+    console.print(f"[bold]Evidence[/bold]: {', '.join(request.get('evidence_refs') or []) or '-'}")
+    console.print(f"[bold]Rollback[/bold]: {request.get('rollback') or '(none)'}")
+    if approve_hint:
+        # soft_wrap so a narrow terminal cannot insert line breaks into a command that is
+        # meant to be copied and pasted.
+        console.print(
+            f"\nTo proceed:  [bold]uv run roc approve {request['approval_id']} --by <you>[/bold]",
+            soft_wrap=True,
+        )
+        console.print(
+            f"To refuse:   [bold]uv run roc reject {request['approval_id']} "
+            f"--by <you> --reason <why>[/bold]\n",
+            soft_wrap=True,
+        )
+
+
+@approvals_app.command("list")
+def approvals_list(
+    pending: bool = typer.Option(
+        False, "--pending", help="Only approvals still awaiting a decision"
+    ),
+) -> None:
+    """List approvals from harness.db — the source of truth for every decision (I9)."""
+    conn = _harness_conn()
+    try:
+        sql = (
+            "SELECT approval_id, thread_id, incident_id, plan_id, status, requested_at, "
+            "decided_at, approver FROM approvals"
+        )
+        rows = conn.execute(
+            sql + (" WHERE status = 'pending'" if pending else "") + " ORDER BY requested_at DESC"
+        ).fetchall()
+    finally:
+        conn.close()
+
+    table = Table(title="approvals (pending only)" if pending else "approvals")
+    # The approval id is what an operator has to copy into `roc approve`, so it must never be
+    # abbreviated away by the terminal width — fold it instead.
+    table.add_column("approval_id", overflow="fold", no_wrap=False)
+    for column in ("incident", "status", "requested", "decided by"):
+        table.add_column(column, overflow="fold")
+    for row in rows:
+        table.add_row(
+            row["approval_id"],
+            row["incident_id"],
+            row["status"],
+            str(row["requested_at"])[:19],
+            row["approver"] or "-",
+        )
+    console.print(table)
+    if not rows:
+        console.print("(none)")
+        return
+    for row in rows:
+        if row["status"] == "pending":
+            console.print(
+                f"\n[bold]uv run roc approve {row['approval_id']} --by <you>[/bold]",
+                soft_wrap=True,
+            )
+            console.print(
+                f"[bold]uv run roc reject  {row['approval_id']} --by <you> --reason <why>[/bold]",
+                soft_wrap=True,
+            )
+
+
+@approvals_app.command("show")
+def approvals_show(approval_id: str) -> None:
+    """Print one approval's full card."""
+    conn = _harness_conn()
+    try:
+        row = conn.execute(
+            "SELECT request_json FROM approvals WHERE approval_id = ?", (approval_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        console.print(f"[red]no such approval: {approval_id}[/red]")
+        raise typer.Exit(code=1)
+    _print_approval_card(json.loads(row["request_json"]), approve_hint=True)
+
+
+def _decide_and_report(approval_id: str, decision: str, *, by: str, comment: str | None) -> None:
+    from roc.runtime.runner import NoSuchRun, decide_approval
+
+    try:
+        result = decide_approval(
+            approval_id,
+            decision,  # type: ignore[arg-type]
+            approver=by,
+            comment=comment,
+        )
+    except NoSuchRun as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    style = _TERMINAL_STYLES.get(result.status.value, "white")
+    console.print(
+        f"{approval_id} {decision} by {by} · run [{style}]{result.status.value}[/] "
+        f"· thread {result.thread_id}"
+    )
+    if result.status.value == "AWAITING_APPROVAL":
+        console.print("[yellow]the run paused again — another approval is pending[/yellow]")
+
+
+def _decide_interactively(approval_id: str) -> None:
+    """`--interactive`: ask here and now instead of making the operator run a second command."""
+    verdict = typer.prompt("approve or reject?", default="reject")
+    if verdict not in ("approve", "reject"):
+        console.print("[red]answer 'approve' or 'reject'[/red]")
+        raise typer.Exit(code=1)
+    by = typer.prompt("your name (recorded in the audit log)")
+    comment = typer.prompt("comment / reason", default="")
+    _decide_and_report(
+        approval_id,
+        "approved" if verdict == "approve" else "rejected",
+        by=by,
+        comment=comment or None,
+    )
+
+
+@app.command("approve")
+def approve_cmd(
+    approval_id: str,
+    by: str = typer.Option(..., "--by", help="Who is approving (recorded in the audit log)"),
+    comment: str | None = typer.Option(None, "--comment", help="Why"),
+) -> None:
+    """Approve a pending plan and let its run continue."""
+    _decide_and_report(approval_id, "approved", by=by, comment=comment)
+
+
+@app.command("reject")
+def reject_cmd(
+    approval_id: str,
+    by: str = typer.Option(..., "--by", help="Who is rejecting (recorded in the audit log)"),
+    reason: str = typer.Option(..., "--reason", help="Why — fed back to the planner"),
+) -> None:
+    """Reject a pending plan; the reason goes back to `plan` while attempts remain."""
+    _decide_and_report(approval_id, "rejected", by=by, comment=reason)
+
+
+@app.command("resume")
+def resume_cmd(thread_id: str) -> None:
+    """Resume a thread after a crash, a restart, or a pause for approval."""
+    from roc.runtime.runner import NoSuchRun, resume_run
+
+    try:
+        result = resume_run(thread_id)
+    except NoSuchRun as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    style = _TERMINAL_STYLES.get(result.status.value, "white")
+    console.print(f"{thread_id}: [{style}]{result.status.value}[/]")
+    if result.status.value == "AWAITING_APPROVAL":
+        conn = _harness_conn()
+        try:
+            from roc.harness.approvals import ApprovalsStore
+
+            request = ApprovalsStore(conn).pending_for(thread_id)
+        finally:
+            conn.close()
+        if request is not None:
+            _print_approval_card(request.model_dump(mode="json"), approve_hint=True)
+
+
+@state_app.command("show")
+def state_show(thread_id: str) -> None:
+    """Print a thread's current checkpointed state as JSON."""
+    from roc.graph.build import build_graph
+    from roc.graph.deps import build_deps
+    from roc.runtime.runner import NoSuchRun, load_run_config
+
+    try:
+        run_cfg = load_run_config(thread_id)
+    except NoSuchRun as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    deps = build_deps(run_cfg)
+    try:
+        with SqliteSaver.from_conn_string(str(deps.var_dir / "checkpoints.db")) as saver:
+            snapshot = (
+                build_graph(deps)
+                .compile(checkpointer=saver)
+                .get_state({"configurable": {"thread_id": thread_id}})
+            )
+    finally:
+        deps.close()
+    console.print_json(data=dict(snapshot.values))
+    console.print(f"next: {snapshot.next or '(terminal)'}")
+
+
+@app.command("history")
+def history_cmd(thread_id: str) -> None:
+    """List the checkpoints for a thread: one per node that has run."""
+    from roc.graph.build import build_graph
+    from roc.graph.deps import build_deps
+    from roc.runtime.runner import NoSuchRun, load_run_config
+
+    try:
+        run_cfg = load_run_config(thread_id)
+    except NoSuchRun as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    deps = build_deps(run_cfg)
+    try:
+        with SqliteSaver.from_conn_string(str(deps.var_dir / "checkpoints.db")) as saver:
+            compiled = build_graph(deps).compile(checkpointer=saver)
+            snapshots = list(compiled.get_state_history({"configurable": {"thread_id": thread_id}}))
+    finally:
+        deps.close()
+
+    table = Table(title=f"checkpoints for {thread_id} (newest first)")
+    for column in ("step", "node", "status", "next", "written at"):
+        table.add_column(column)
+    for snapshot in snapshots:
+        metadata = snapshot.metadata or {}
+        values = snapshot.values if isinstance(snapshot.values, dict) else {}
+        job_sheet = values.get("job_sheet") or []
+        table.add_row(
+            str(metadata.get("step", "")),
+            str(job_sheet[-1]["node"]) if job_sheet else "-",
+            str(values.get("status", "")),
+            ", ".join(snapshot.next) or "(terminal)",
+            str(snapshot.created_at or "")[:19],
+        )
+    console.print(table)
+    console.print(f"{len(snapshots)} checkpoints")
+
+
+@app.command("halt")
+def halt_cmd(
+    reason: str = typer.Option(..., "--reason", help="Why writes are being stopped"),
+) -> None:
+    """Set the kill switch: the executor refuses every write while var/HALT exists (I13)."""
+    from roc.harness import audit
+    from roc.harness.audit import NullAuditCtx
+
+    var_dir = get_settings().var_dir
+    var_dir.mkdir(parents=True, exist_ok=True)
+    halt_file = var_dir / "HALT"
+    halt_file.write_text(f"{datetime.now(UTC).isoformat()} {reason}\n", encoding="utf-8")
+
+    conn = _harness_conn()
+    try:
+        audit.emit(conn, "halted", {"reason": reason}, "human:cli", NullAuditCtx())
+    finally:
+        conn.close()
+    console.print(f"[red]HALTED[/red] — {halt_file} written. Every write is refused until unhalt.")
+
+
+@app.command("unhalt")
+def unhalt_cmd() -> None:
+    """Clear the kill switch."""
+    from roc.harness import audit
+    from roc.harness.audit import NullAuditCtx
+
+    halt_file = get_settings().var_dir / "HALT"
+    existed = halt_file.exists()
+    halt_file.unlink(missing_ok=True)
+
+    conn = _harness_conn()
+    try:
+        audit.emit(conn, "unhalted", {"was_set": existed}, "human:cli", NullAuditCtx())
+    finally:
+        conn.close()
+    console.print("writes re-enabled" if existed else "no HALT file was set")
