@@ -1,0 +1,397 @@
+"""`escalate`, `write_report` and `fail` (implementation.md §9.7.3 node contract table).
+
+`escalate` — Reads everything, writes the escalation packet, pages on-call through the
+executor (best effort — a notify failure must not stop the escalation) and audits `escalated`.
+Its contract says it never raises, so every external call here is guarded.
+
+`write_report` — Reads everything, writes `var/reports/<incident_id>.{md,json}`, updates the
+`incidents` row, audits `report_written`, and returns the terminal status. Every fact comes
+from the harness; only the narrative comes from the LLM, and when that call fails the node
+falls back to a deterministic narrative built from the same facts (per its "on error" column).
+
+`fail` — Records `last_error` as the run's failure and audits `run_failed`.
+"""
+
+import json
+from collections import Counter
+from contextlib import suppress
+from datetime import UTC, datetime
+from typing import Any
+
+from roc.domain.alert import Alert
+from roc.domain.enums import EscalationReason, IncidentStatus, RootCause
+from roc.domain.ids import new_event_id
+from roc.domain.report import (
+    EscalationPacket,
+    IncidentReport,
+    ReportNarrative,
+    TimelineEntry,
+)
+from roc.graph.deps import HarnessDeps
+from roc.graph.state import IncidentState
+from roc.harness import audit
+from roc.harness.context import RunCtx
+from roc.harness.errors import HarnessError
+from roc.harness.oracle import oracle_report
+
+# `last_error["kind"]` (an exception class name) -> the reason to escalate under.
+ERROR_REASONS: dict[str, EscalationReason] = {
+    "RequiredToolUnavailable": EscalationReason.REQUIRED_TOOL_UNAVAILABLE,
+    "LLMError": EscalationReason.LLM_REPAIR_EXHAUSTED,
+    "NoRunbookMatch": EscalationReason.NO_RUNBOOK_MATCH,
+    "BudgetExceeded": EscalationReason.BUDGET_EXCEEDED,
+    "Halted": EscalationReason.HALTED,
+    "PreconditionTimeout": EscalationReason.PRECONDITION_TIMEOUT,
+    "UnapprovedWrite": EscalationReason.WRITE_FAILED,
+    "RunbookViolation": EscalationReason.WRITE_FAILED,
+    "ToolArgsInvalid": EscalationReason.WRITE_FAILED,
+    "ToolResultInvalid": EscalationReason.WRITE_FAILED,
+    "ConditionNotObservable": EscalationReason.VERIFICATION_FAILED,
+}
+
+
+def _ctx(deps: HarnessDeps, state: IncidentState) -> RunCtx:
+    plan = state.get("plan") or {}
+    approval = (state.get("approval") or {}).get("request") or {}
+    return RunCtx(
+        run_id=deps.run_cfg.run_id,
+        thread_id=deps.run_cfg.thread_id,
+        incident_id=deps.run_cfg.incident_id,
+        plan_id=str(plan.get("plan_id", "")),
+        approval_id=str(approval.get("approval_id", "")),
+        runbook_id=str(plan.get("runbook_id", "")),
+        state=dict(state),
+    )
+
+
+def escalation_reason(state: IncidentState, min_confidence: float) -> EscalationReason:
+    """What to escalate under: the error that just happened, else what state already shows."""
+    last_error = state.get("last_error") or {}
+    mapped = ERROR_REASONS.get(str(last_error.get("kind")))
+    if mapped is not None:
+        return mapped
+
+    verification = state.get("verification")
+    if verification is not None and not verification.get("passed"):
+        return EscalationReason.VERIFICATION_FAILED
+
+    decision = (state.get("approval") or {}).get("decision") or {}
+    if decision.get("decision") == "rejected":
+        return EscalationReason.APPROVAL_REJECTED
+
+    validation = state.get("validation")
+    if validation is not None and not validation.get("ok"):
+        return EscalationReason.PLAN_INVALID
+
+    diagnosis = state.get("diagnosis") or {}
+    if diagnosis and (
+        diagnosis.get("root_cause") == RootCause.UNKNOWN.value
+        or float(diagnosis.get("confidence", 0.0)) < min_confidence
+    ):
+        return EscalationReason.LOW_CONFIDENCE
+
+    return EscalationReason.NO_RUNBOOK_MATCH
+
+
+def escalate(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
+    reason = escalation_reason(state, deps.config.run.diagnosis_min_confidence)
+    diagnosis = state.get("diagnosis") or {}
+    alert = state.get("alert", {})
+    last_error = state.get("last_error") or {}
+
+    tried = [str(entry.get("node")) for entry in state.get("job_sheet", [])]
+    summary = (
+        f"{reason.value}: {alert.get('summary', 'incident')} "
+        f"(diagnosis={diagnosis.get('root_cause', 'UNKNOWN')})"
+    )
+    open_questions = [last_error["message"]] if last_error.get("message") else []
+    packet = EscalationPacket(
+        reason=reason,
+        summary=summary[:600],
+        tried=tried,
+        executed_actions=[a for a in state.get("executed_actions", [])],  # type: ignore[misc]
+        evidence_refs=[str(e.get("evidence_id")) for e in state.get("evidence", [])],
+        open_questions=open_questions,
+    )
+
+    ctx = _ctx(deps, state)
+    # Best effort, both of them: this node's contract is that it never raises, and an
+    # unpageable on-call (or an unwritable audit row) must not swallow the escalation itself.
+    with suppress(HarnessError):
+        deps.executor.notify(
+            "page_oncall",
+            {
+                "severity": str(alert.get("severity", "P2")),
+                "summary": summary[:300],
+                "incident_id": deps.run_cfg.incident_id,
+            },
+            ctx,
+        )
+
+    with suppress(HarnessError):
+        audit.emit(
+            deps.conn,
+            "escalated",
+            {"reason": reason.value, "summary": summary},
+            "agent",
+            ctx,
+            event_id=new_event_id("escalated", deps.run_cfg.incident_id),
+        )
+
+    budget = dict(state.get("budget") or {})
+    budget["tool_calls"] = sum(deps.executor.call_counts.values())
+    return {"escalation": packet.model_dump(mode="json"), "budget": budget}
+
+
+def _timeline(state: IncidentState) -> list[TimelineEntry]:
+    entries: list[TimelineEntry] = []
+    fallback = datetime.now(UTC)
+    for job in state.get("job_sheet", []):
+        at_sim = job.get("sim_ts")
+        at_wall = job.get("wall_ts")
+        entries.append(
+            TimelineEntry(
+                at_sim=at_sim or fallback,
+                at_wall=at_wall or fallback,
+                actor="agent",
+                event=f"node.{job.get('node')}",
+                detail=f"status={job.get('status')} ok={job.get('ok')}",
+            )
+        )
+    return entries
+
+
+def _fallback_narrative(
+    alert: Alert, diagnosis: dict[str, Any], outcome: str, scenario_title: str
+) -> ReportNarrative:
+    """Deterministic narrative for when the report LLM call fails (no model text at all)."""
+    root_cause = str(diagnosis.get("root_cause", RootCause.UNKNOWN.value))
+    return ReportNarrative(
+        title=f"{alert.job_id}: {scenario_title}"[:200],
+        summary=(
+            f"{alert.summary} The incident closed as {outcome} with root cause {root_cause}. "
+            "This narrative was generated deterministically by the harness because the report "
+            "model call did not return a usable response."
+        ),
+        root_cause_explanation=str(diagnosis.get("summary", f"Root cause: {root_cause}.")),
+        lessons=[],
+        prevention=[],
+        cert_in_reportable=False,
+        cert_in_rationale=(
+            "Operational batch failure in a simulated environment with no indication of a "
+            "security incident; not reportable under CERT-In rules."
+        ),
+    )
+
+
+def _render_markdown(report: IncidentReport) -> str:
+    lines = [
+        f"# Incident {report.incident_id} — {report.outcome}",
+        "",
+        f"**{report.narrative.title}**",
+        "",
+        f"- Severity: {report.severity}",
+        f"- Business date: {report.business_date}",
+        f"- Root cause: {report.root_cause.value if report.root_cause else 'UNKNOWN'}",
+        f"- Runbook: {report.runbook_id or '(none)'}",
+        f"- Detected at: {report.detected_at.isoformat()}",
+        f"- Closed at: {report.closed_at.isoformat()}",
+        f"- Simulated MTTR: {report.sim_mttr_s:.0f}s",
+        "",
+        "## Summary",
+        "",
+        report.narrative.summary,
+        "",
+        "## Root cause",
+        "",
+        report.narrative.root_cause_explanation,
+        "",
+        "## Timeline",
+        "",
+    ]
+    lines += [
+        f"- `{e.at_sim.isoformat()}` {e.actor} {e.event} — {e.detail}" for e in report.timeline
+    ] or ["(no timeline entries)"]
+    lines += ["", "## Actions taken", ""]
+    lines += [
+        f"- `{a.tool}` args={a.args} ok={a.ok} replayed={a.replayed} key={a.idempotency_key}"
+        for a in report.actions
+    ] or ["(no write actions were executed)"]
+    lines += ["", "## Approvals", ""]
+    lines += [
+        f"- {d.approval_id}: {d.decision} by {d.approver}"
+        + (f" — {d.comment}" if d.comment else "")
+        for d in report.approvals
+    ] or ["(no approval was requested)"]
+    lines += ["", "## Verification", ""]
+    if report.verification is None:
+        lines += ["(verification did not run)"]
+    else:
+        lines += [f"Overall: {'PASS' if report.verification.passed else 'FAIL'}", ""]
+        lines += [
+            f"- {c.name}: {'PASS' if c.passed else 'FAIL'} (via `{c.tool}`) expected={c.expected}"
+            for c in report.verification.checks
+        ]
+    if report.escalation is not None:
+        lines += [
+            "",
+            "## Escalation",
+            "",
+            f"- Reason: {report.escalation.reason.value}",
+            f"- Summary: {report.escalation.summary}",
+        ]
+        lines += [f"- Open question: {q}" for q in report.escalation.open_questions]
+    if report.narrative.lessons:
+        lines += ["", "## Lessons", ""] + [f"- {x}" for x in report.narrative.lessons]
+    if report.narrative.prevention:
+        lines += ["", "## Prevention", ""] + [f"- {x}" for x in report.narrative.prevention]
+    lines += [
+        "",
+        "## CERT-In",
+        "",
+        f"Reportable: {'yes' if report.narrative.cert_in_reportable else 'no'} — "
+        f"{report.narrative.cert_in_rationale}",
+        "",
+        "## AI involvement",
+        "",
+    ]
+    lines += [f"- {k}: {v}" for k, v in sorted(report.ai_involvement.items())]
+    lines += ["", "## Healing", "", f"- {report.healing_summary or '(no healing events)'}", ""]
+    return "\n".join(lines)
+
+
+def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
+    alert = Alert.model_validate(state["alert"])
+    diagnosis = state.get("diagnosis") or {}
+    escalation = state.get("escalation")
+    outcome: str = "ESCALATED" if escalation is not None else "RESOLVED"
+    plan = state.get("plan") or {}
+    ctx = _ctx(deps, state)
+
+    prompt_version = deps.run_cfg.prompt_set
+    facts: dict[str, Any] = {
+        "alert": alert.model_dump(mode="json"),
+        "outcome": outcome,
+        "plan": plan,
+        "executed_actions": list(state.get("executed_actions", [])),
+        "verification": state.get("verification"),
+        "escalation": escalation,
+        "job_sheet": list(state.get("job_sheet", [])),
+    }
+    budget = dict(state.get("budget") or {})
+    prompt_versions = dict(state.get("prompt_versions") or {})
+    try:
+        result = deps.llm.structured(
+            "report",
+            prompt_version,
+            {"facts": facts, "diagnosis": diagnosis},
+            ReportNarrative,
+            oracle_json=(
+                oracle_report(deps.scenario, outcome).model_dump(mode="json")  # type: ignore[arg-type]
+                if deps.run_cfg.llm_mode == "oracle"
+                else None
+            ),
+            ctx=ctx,
+        )
+    except HarnessError:
+        narrative = _fallback_narrative(alert, diagnosis, outcome, deps.scenario.title)
+    else:
+        narrative = result.data
+        budget["llm_calls"] = budget.get("llm_calls", 0) + 1
+        budget["tokens_in"] = budget.get("tokens_in", 0) + result.tokens_in
+        budget["tokens_out"] = budget.get("tokens_out", 0) + result.tokens_out
+        budget["cost_usd"] = budget.get("cost_usd", 0.0) + result.cost_usd
+        prompt_versions["report"] = prompt_version
+
+    closed_at = deps.clock.now()
+    decision = (state.get("approval") or {}).get("decision")
+    report = IncidentReport.model_validate(
+        {
+            "incident_id": deps.run_cfg.incident_id,
+            "outcome": outcome,
+            "severity": alert.severity,
+            "business_date": alert.business_date,
+            "detected_at": alert.ts,
+            "closed_at": closed_at,
+            "sim_mttr_s": max(0.0, (closed_at - alert.ts).total_seconds()),
+            "root_cause": diagnosis.get("root_cause"),
+            "runbook_id": plan.get("runbook_id"),
+            "narrative": narrative.model_dump(mode="json"),
+            "timeline": [e.model_dump(mode="json") for e in _timeline(state)],
+            "actions": list(state.get("executed_actions", [])),
+            "approvals": [decision] if decision else [],
+            "verification": state.get("verification"),
+            "escalation": escalation,
+            "healing_summary": dict(
+                Counter(str(e.get("type")) for e in state.get("healing_events", []))
+            ),
+            "ai_involvement": {
+                "llm_mode": deps.run_cfg.llm_mode,
+                "prompt_set": deps.run_cfg.prompt_set,
+                "prompt_versions": prompt_versions,
+                "budget": budget,
+                "human_overrides": (
+                    0 if not decision or decision.get("approver", "").endswith("@eval") else 1
+                ),
+            },
+        }
+    )
+
+    reports_dir = deps.var_dir / "reports"
+    reports_dir.mkdir(parents=True, exist_ok=True)
+    md_path = reports_dir / f"{report.incident_id}.md"
+    json_path = reports_dir / f"{report.incident_id}.json"
+    md_path.write_text(_render_markdown(report), encoding="utf-8")
+    json_path.write_text(
+        json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+
+    deps.conn.execute(
+        "UPDATE incidents SET status = ?, root_cause = ?, runbook_id = ?, outcome = ?, "
+        "report_path = ?, closed_at = ? WHERE incident_id = ?",
+        (
+            outcome,
+            report.root_cause.value if report.root_cause else None,
+            report.runbook_id,
+            outcome,
+            str(md_path),
+            closed_at.isoformat(),
+            report.incident_id,
+        ),
+    )
+    deps.conn.commit()
+
+    audit.emit(
+        deps.conn,
+        "report_written",
+        {"incident_id": report.incident_id, "outcome": outcome, "report_path": str(md_path)},
+        "agent",
+        ctx,
+        event_id=new_event_id("report_written", report.incident_id),
+    )
+
+    # Memory upsert on RESOLVED is P7's long-term memory; `deps.memory` is None until then.
+
+    return {
+        "report": report.model_dump(mode="json"),
+        "status": (
+            IncidentStatus.RESOLVED if outcome == "RESOLVED" else IncidentStatus.ESCALATED
+        ).value,
+        "budget": budget,
+        "prompt_versions": prompt_versions,
+    }
+
+
+def fail(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
+    failure = dict(state.get("last_error") or {"message": "run failed without a recorded error"})
+    with suppress(HarnessError):
+        audit.emit(
+            deps.conn,
+            "run_failed",
+            failure,
+            "system",
+            _ctx(deps, state),
+            event_id=new_event_id("run_failed", deps.run_cfg.incident_id),
+        )
+    return {"failure": failure, "status": IncidentStatus.FAILED.value}

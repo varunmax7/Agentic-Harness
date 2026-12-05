@@ -15,9 +15,9 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Protocol
 
 from roc.config import BudgetsSpec, HarnessConfig, build_config
 from roc.domain.enums import IncidentStatus
@@ -35,7 +35,14 @@ from roc.harness.executor import ToolExecutor
 from roc.harness.llm import LLMGateway
 from roc.harness.registry import ToolRunner, ToolSpecProtocol
 from roc.harness.telemetry import span
-from roc.knowledge.runbooks import Runbook, check_arg_constraint, load_all_runbooks
+from roc.knowledge.runbooks import (
+    Runbook,
+    RunbookError,
+    RunbookStep,
+    align_steps,
+    check_arg_constraint,
+    load_all_runbooks,
+)
 from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, ScenarioSpec, load_scenario
 from roc.mockenv.clock import SimClock
 from roc.mockenv.registry import call_tool, get_spec
@@ -80,21 +87,53 @@ class _RunbookGuard:
     """Satisfies `RunbookGuard`: defense-in-depth re-check of one write step at execute time.
 
     `validate_plan` (P5.4) already ran the full `match_plan` check over the whole plan; this
-    only re-confirms the single step the executor is about to run still matches its runbook.
+    re-confirms the single step the executor is about to run still matches *the same* runbook
+    step the validator checked it against. Which runbook step that is comes from
+    `align_steps`, not from a tool-name lookup: several runbooks (RB-04, RB-05) have two
+    `rerun_job` actions whose arg constraints differ, so the first step with a matching tool
+    name is frequently the wrong one to check against.
     """
 
     def __init__(self, runbooks: dict[str, Runbook]) -> None:
         self._runbooks = runbooks
 
+    def _aligned_step(
+        self, runbook: Runbook, step: PlanStep, state: Mapping[str, Any]
+    ) -> RunbookStep:
+        plan_steps = list(((state.get("plan") or {}).get("steps")) or [])
+        if plan_steps:
+            try:
+                aligned = align_steps([dict(s) for s in plan_steps], runbook)
+            except RunbookError as exc:
+                raise RunbookViolation(
+                    runbook.id, step.tool, f"plan no longer aligns with the runbook: {exc}"
+                ) from exc
+            for plan_step, rb_step in aligned:
+                if plan_step.get("index") == step.index:
+                    return rb_step
+            raise RunbookViolation(
+                runbook.id, step.tool, f"step {step.index} is not part of the validated plan"
+            )
+
+        # No plan in context (a direct executor call): only safe when the tool is unambiguous.
+        candidates = [s for s in runbook.steps if s.kind == "action" and s.tool == step.tool]
+        if not candidates:
+            raise RunbookViolation(runbook.id, step.tool, "not an allowed action in this runbook")
+        if len(candidates) > 1:
+            raise RunbookViolation(
+                runbook.id,
+                step.tool,
+                "runbook has several steps for this tool and no plan is in context to align to",
+            )
+        return candidates[0]
+
     def assert_step_allowed(
         self, runbook_id: str, step: PlanStep, state: Mapping[str, Any]
     ) -> None:
-        runbook = self._runbooks[runbook_id]
-        rb_step = next(
-            (s for s in runbook.steps if s.kind == "action" and s.tool == step.tool), None
-        )
-        if rb_step is None:
-            raise RunbookViolation(runbook_id, step.tool, "not an allowed action in this runbook")
+        runbook = self._runbooks.get(runbook_id)
+        if runbook is None:
+            raise RunbookViolation(runbook_id, step.tool, "unknown runbook")
+        rb_step = self._aligned_step(runbook, step, state)
         for key, constraint in rb_step.args.items():
             present, value = _resolve_present(step.args, key)
             if not present:
@@ -136,6 +175,7 @@ class HarnessDeps:
     run_cfg: RunConfig
     config: HarnessConfig
     scenario: ScenarioSpec
+    var_dir: Path
     conn: sqlite3.Connection
     world: World
     executor: ToolExecutor
@@ -154,7 +194,15 @@ class HarnessDeps:
         self.conn.close()
 
 
-def build_deps(run_cfg: RunConfig, *, var_dir: Path | None = None) -> HarnessDeps:
+def build_deps(
+    run_cfg: RunConfig,
+    *,
+    var_dir: Path | None = None,
+    mock_responses: dict[str, list[str]] | None = None,
+) -> HarnessDeps:
+    """`mock_responses` only applies in `llm_mode=\"mock\"`: a scripted queue per prompt id,
+    which is how X04 ("the model returns non-JSON forever") is driven until P8 routes the
+    same fault through the injector."""
     settings = get_settings()
     base_var_dir = var_dir or settings.var_dir
     run_dir = base_var_dir / "runs" / run_cfg.run_id
@@ -189,6 +237,7 @@ def build_deps(run_cfg: RunConfig, *, var_dir: Path | None = None) -> HarnessDep
         llm_mode=run_cfg.llm_mode,
         healing=run_cfg.healing,
         models=merged.models,
+        mock_responses=mock_responses,
         conn=harness_conn,
     )
 
@@ -196,6 +245,7 @@ def build_deps(run_cfg: RunConfig, *, var_dir: Path | None = None) -> HarnessDep
         run_cfg=run_cfg,
         config=merged.harness,
         scenario=spec,
+        var_dir=base_var_dir,
         conn=harness_conn,
         world=world,
         executor=executor,
@@ -212,18 +262,29 @@ def build_deps(run_cfg: RunConfig, *, var_dir: Path | None = None) -> HarnessDep
 NodeFn = Callable[[IncidentState, HarnessDeps], dict[str, Any]]
 
 
+class GraphNode(Protocol):
+    """A wrapped node, ready for `StateGraph.add_node`.
+
+    Declared as a Protocol rather than a `Callable[...]` because LangGraph's own node protocol
+    names the parameter `state`, and a bare `Callable` erases parameter names.
+    """
+
+    def __call__(self, state: IncidentState) -> dict[str, Any]: ...
+
+
 def job_sheet_entry(name: str, out: dict[str, Any], clock: SimClock) -> dict[str, Any]:
     return {
         "node": name,
         "status": out.get("status"),
         "ok": out.get("last_error") is None,
         "sim_ts": clock.now().isoformat(),
+        "wall_ts": datetime.now(UTC).isoformat(),
     }
 
 
 def make_node(
     deps: HarnessDeps,
-) -> Callable[[str, IncidentStatus], Callable[[NodeFn], Callable[[IncidentState], dict[str, Any]]]]:
+) -> Callable[[str, IncidentStatus], Callable[[NodeFn], GraphNode]]:
     """Returns the `node(name, status)` decorator (§9.7.3), closed over one `HarnessDeps`.
 
     Every decorated node gets: one `node.<name>` span, a pre-flight status-transition check
@@ -232,10 +293,8 @@ def make_node(
     and a job-sheet entry appended on every call, success or failure.
     """
 
-    def node(
-        name: str, status: IncidentStatus
-    ) -> Callable[[NodeFn], Callable[[IncidentState], dict[str, Any]]]:
-        def deco(fn: NodeFn) -> Callable[[IncidentState], dict[str, Any]]:
+    def node(name: str, status: IncidentStatus) -> Callable[[NodeFn], GraphNode]:
+        def deco(fn: NodeFn) -> GraphNode:
             def run(state: IncidentState) -> dict[str, Any]:
                 with span(f"node.{name}", **{"roc.node": name}):
                     assert_transition(state.get("status", IncidentStatus.OPEN.value), status)

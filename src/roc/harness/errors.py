@@ -95,3 +95,27 @@ class RequiredToolUnavailable(HarnessError):
     def __init__(self, tool: str, detail: str) -> None:
         super().__init__(f"required tool unavailable: {tool}: {detail}")
         self.tool = tool
+
+
+class NoRunbookMatch(HarnessError):
+    """No runbook fits the diagnosis, or the plan names a runbook that does not exist."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"no runbook match: {detail}")
+
+
+class PreconditionTimeout(HarnessError):
+    """A plan check step's `until` condition never held within its `wait` window."""
+
+    def __init__(self, tool: str, polls: int, detail: str) -> None:
+        super().__init__(f"precondition timeout: {tool} after {polls} polls: {detail}")
+        self.tool = tool
+        self.polls = polls
+
+
+class ConditionNotObservable(HarnessError):
+    """A §9.3.3 condition cannot be observed through a read tool (unknown type / missing field)."""
+
+    def __init__(self, condition_type: str, detail: str) -> None:
+        super().__init__(f"condition {condition_type!r} not observable: {detail}")
+        self.condition_type = condition_type

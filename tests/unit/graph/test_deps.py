@@ -253,3 +253,94 @@ def test_runbook_guard_rejects_a_step_missing_a_constrained_arg() -> None:
     )
     with pytest.raises(RunbookViolation, match="missing required arg 'path'"):
         guard.assert_step_allowed("RB-01", step, {"evidence": _HOST_EVIDENCE})
+
+
+def test_runbook_guard_aligns_by_plan_position_not_tool_name() -> None:
+    """Regression: RB-04 has two `rerun_job` actions with different arg constraints.
+
+    Matching on tool name alone checked the second step against the first step's constraints
+    and blocked a correct plan (it cost S05 and S16 their resolution). The guard must align
+    the plan to the runbook the same way `match_plan` does.
+    """
+    runbooks = load_all_runbooks()
+    guard = _RunbookGuard(runbooks)
+    rb04 = runbooks["RB-04"]
+    assert [s.tool for s in rb04.steps] == ["rerun_job", "rerun_job"], "RB-04 shape changed"
+
+    upstream = PlanStep(
+        index=0,
+        kind="action",
+        tool="rerun_job",
+        args={"job_id": "exchange_file_ingest_bse", "business_date": "2026-12-02"},
+        rationale="rerun the failed upstream job",
+    )
+    downstream = PlanStep(
+        index=1,
+        kind="action",
+        tool="rerun_job",
+        args={"job_id": "trade_enrichment", "business_date": "2026-12-02"},
+        rationale="rerun the alerting job",
+    )
+    state = {
+        "alert": {"job_id": "trade_enrichment", "business_date": "2026-12-02"},
+        "diagnosis": {"affected": {"job_id": "exchange_file_ingest_bse"}},
+        "evidence": [],
+        "plan": {"steps": [upstream.model_dump(mode="json"), downstream.model_dump(mode="json")]},
+    }
+
+    guard.assert_step_allowed("RB-04", upstream, state)
+    guard.assert_step_allowed("RB-04", downstream, state)
+
+
+def test_runbook_guard_refuses_an_ambiguous_tool_with_no_plan_in_context() -> None:
+    guard = _RunbookGuard(load_all_runbooks())
+    step = PlanStep(
+        index=0,
+        kind="action",
+        tool="rerun_job",
+        args={"job_id": "trade_enrichment", "business_date": "2026-12-02"},
+        rationale="x",
+    )
+    with pytest.raises(RunbookViolation, match="no plan is in context"):
+        guard.assert_step_allowed("RB-04", step, {})
+
+
+def test_runbook_guard_rejects_a_step_that_is_not_in_the_validated_plan() -> None:
+    guard = _RunbookGuard(load_all_runbooks())
+    step = PlanStep(
+        index=7,
+        kind="action",
+        tool="rerun_job",
+        args={"job_id": "settlement_batch", "business_date": "2026-12-02"},
+        rationale="x",
+    )
+    state = {
+        "alert": {"job_id": "settlement_batch", "business_date": "2026-12-02"},
+        "plan": {
+            "steps": [
+                {
+                    "index": 0,
+                    "kind": "check",
+                    "tool": "check_file_arrival",
+                    "args": {},
+                    "rationale": "x",
+                },
+                {
+                    "index": 1,
+                    "kind": "action",
+                    "tool": "rerun_job",
+                    "args": {},
+                    "rationale": "x",
+                },
+            ]
+        },
+    }
+    with pytest.raises(RunbookViolation, match="not part of the validated plan"):
+        guard.assert_step_allowed("RB-07", step, state)
+
+
+def test_runbook_guard_rejects_an_unknown_runbook_id() -> None:
+    guard = _RunbookGuard(load_all_runbooks())
+    step = PlanStep(index=0, kind="action", tool="rerun_job", args={}, rationale="x")
+    with pytest.raises(RunbookViolation, match="unknown runbook"):
+        guard.assert_step_allowed("RB-99", step, {})
