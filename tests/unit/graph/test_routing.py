@@ -218,3 +218,35 @@ def test_after_write_report_ends(config: HarnessConfig) -> None:
 
 def test_after_fail_ends(config: HarnessConfig) -> None:
     assert routing.after_fail(_state(), config) == END
+
+
+# ------------------------------------------------------------------------- recall_memory
+
+
+def test_after_recall_memory_goes_to_diagnose(config: HarnessConfig) -> None:
+    assert routing.after_recall_memory(_state(), config) == "diagnose"
+
+
+def test_after_recall_memory_escalates_on_an_error_with_healing_on(config: HarnessConfig) -> None:
+    state = _state(
+        last_error={
+            "node": "recall_memory",
+            "kind": "BudgetExceeded",
+            "reason": "x",
+            "message": "x",
+        }
+    )
+    assert routing.after_recall_memory(state, config) == "escalate"
+
+
+def test_after_recall_memory_fails_with_healing_off(config: HarnessConfig) -> None:
+    config.healing.enabled = False
+    state = _state(
+        last_error={
+            "node": "recall_memory",
+            "kind": "BudgetExceeded",
+            "reason": "x",
+            "message": "x",
+        }
+    )
+    assert routing.after_recall_memory(state, config) == "fail"

@@ -1,0 +1,56 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	intake(intake)
+	gather_evidence(gather_evidence)
+	recall_memory(recall_memory)
+	diagnose(diagnose)
+	plan(plan)
+	validate_plan(validate_plan)
+	approval_gate(approval_gate)
+	execute(execute)
+	verify(verify)
+	escalate(escalate)
+	write_report(write_report)
+	fail(fail)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> intake;
+	approval_gate -.-> escalate;
+	approval_gate -.-> execute;
+	approval_gate -.-> fail;
+	approval_gate -.-> plan;
+	diagnose -.-> escalate;
+	diagnose -.-> fail;
+	diagnose -.-> plan;
+	escalate -.-> write_report;
+	execute -.-> escalate;
+	execute -.-> fail;
+	execute -.-> verify;
+	fail -.-> __end__;
+	gather_evidence -.-> escalate;
+	gather_evidence -.-> fail;
+	gather_evidence -.-> recall_memory;
+	intake -.-> fail;
+	intake -.-> gather_evidence;
+	plan -.-> escalate;
+	plan -.-> fail;
+	plan -.-> validate_plan;
+	recall_memory -.-> diagnose;
+	recall_memory -.-> escalate;
+	recall_memory -.-> fail;
+	validate_plan -.-> approval_gate;
+	validate_plan -.-> escalate;
+	validate_plan -.-> fail;
+	validate_plan -.-> plan;
+	verify -.-> escalate;
+	verify -.-> fail;
+	verify -.-> gather_evidence;
+	verify -.-> write_report;
+	write_report -.-> __end__;
+	classDef default fill:#f2f0ff,line-height:1.2
+	classDef first fill-opacity:0
+	classDef last fill:#bfb6fc

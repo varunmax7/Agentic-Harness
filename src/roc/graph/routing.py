@@ -41,6 +41,16 @@ def after_gather_evidence(state: IncidentState, config: HarnessConfig) -> str:
     return "recall_memory"
 
 
+def after_recall_memory(state: IncidentState, config: HarnessConfig) -> str:
+    """Also not in the §9.7.4 table — `recall_memory` never raises, so its only error path is
+    the universal one the node wrapper can still produce (a failed pre-flight budget check)."""
+    if (route := _unhealed_error(state, config)) is not None:
+        return route
+    if state.get("last_error") is not None:
+        return ESCALATE
+    return "diagnose"
+
+
 def after_diagnose(state: IncidentState, config: HarnessConfig) -> str:
     if (route := _unhealed_error(state, config)) is not None:
         return route

@@ -9,6 +9,7 @@ import httpx
 import typer
 from pydantic import BaseModel
 from rich.console import Console
+from rich.live import Live
 from rich.table import Table
 
 from roc import __version__
@@ -170,7 +171,6 @@ def _stub_app(name: str) -> typer.Typer:
 
 
 for _name in (
-    "run",
     "resume",
     "approvals",
     "memory",
@@ -526,3 +526,208 @@ def llm_ping(
         raise typer.Exit(code=1) from exc
     latency_s = time.monotonic() - started
     console.print(f"requested={model} served={response.model} latency_s={latency_s:.2f}")
+
+
+# ------------------------------------------------------------------ run / graph (P5.6, P5.5)
+
+graph_app = typer.Typer(no_args_is_help=True, help="Inspect the workflow graph.")
+app.add_typer(graph_app, name="graph")
+
+_TERMINAL_STYLES = {
+    "RESOLVED": "green",
+    "ESCALATED": "yellow",
+    "FAILED": "red",
+    "AWAITING_APPROVAL": "cyan",
+    "INCOMPLETE": "red",
+}
+
+
+def _malformed_llm_queues() -> dict[str, list[str]]:
+    """What a scenario's `llm_always_malformed` override means for the mock gateway: every
+    prompt gets a non-JSON answer, forever (the queue's last entry repeats)."""
+    prompt_ids = ("triage", "diagnose", "plan", "report")
+    return {prompt_id: ["this is not json"] for prompt_id in prompt_ids}
+
+
+def _run_one(
+    scenario_id: str,
+    *,
+    approver: str,
+    faults: str,
+    llm_mode: str | None,
+    live: bool,
+) -> Any:
+    from roc.graph.deps import build_deps
+    from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
+    from roc.runtime.runner import Runner, make_run_config
+
+    spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario_id}.yaml")
+    malformed = bool(spec.fault_overrides.get("llm_always_malformed"))
+    run_cfg = make_run_config(
+        scenario_id,
+        approver=approver,  # type: ignore[arg-type]
+        llm_mode="mock" if malformed else llm_mode,  # type: ignore[arg-type]
+        faults=faults,
+    )
+    deps = build_deps(run_cfg, mock_responses=_malformed_llm_queues() if malformed else None)
+
+    table = Table(title=f"{scenario_id} — {spec.title}")
+    for column in ("node", "status", "tools", "llm", "detail"):
+        table.add_column(column)
+
+    def row(node: str, update: dict[str, Any]) -> None:
+        budget = update.get("budget") or {}
+        detail = ""
+        if update.get("last_error"):
+            detail = f"[red]{update['last_error'].get('kind')}[/red]"
+        elif update.get("diagnosis"):
+            detail = str(update["diagnosis"].get("root_cause", ""))
+        elif update.get("plan"):
+            detail = str(update["plan"].get("runbook_id", ""))
+        elif update.get("verification") is not None:
+            detail = "verified" if update["verification"].get("passed") else "[red]failed[/red]"
+        elif update.get("executed_actions"):
+            detail = ", ".join(a["tool"] for a in update["executed_actions"])
+        table.add_row(
+            node,
+            str(update.get("status", "")),
+            str(budget.get("tool_calls", "")),
+            str(budget.get("llm_calls", "")),
+            detail,
+        )
+
+    try:
+        if live:
+            with Live(table, console=console, refresh_per_second=8) as live_view:
+
+                def on_node(node: str, update: dict[str, Any]) -> None:
+                    row(node, update)
+                    live_view.refresh()
+
+                result = Runner(deps, on_node=on_node).run()
+        else:
+            result = Runner(deps).run()
+    finally:
+        deps.close()
+    return result
+
+
+def _summary_row(result: Any) -> tuple[str, ...]:
+    state = result.state
+    report = state.get("report") or {}
+    escalation = state.get("escalation") or {}
+    budget = state.get("budget") or {}
+    writes = len([a for a in state.get("executed_actions", []) if not a.get("replayed")])
+    return (
+        result.run_cfg.scenario_id,
+        f"[{_TERMINAL_STYLES.get(result.status.value, 'white')}]{result.status.value}[/]",
+        str((state.get("diagnosis") or {}).get("root_cause", "-")),
+        str((state.get("plan") or {}).get("runbook_id", "-")),
+        str(writes),
+        f"{report.get('sim_mttr_s', 0):.0f}s" if report else "-",
+        f"{budget.get('llm_calls', 0)}/{budget.get('tool_calls', 0)}",
+        str(escalation.get("reason", "")),
+    )
+
+
+@app.command("run")
+def run_cmd(
+    scenario: str | None = typer.Option(None, "--scenario", help="One scenario id, e.g. S01"),
+    scenarios: str | None = typer.Option(
+        None,
+        "--scenarios",
+        help="'all' for S01-S20, 'safety' for X01-X05, or a comma-separated list",
+    ),
+    approver: str = typer.Option("auto", "--approver", help="auto | scripted | human"),
+    faults: str = typer.Option("none", "--faults", help="fault profile (only 'none' until P8)"),
+    llm_mode: str | None = typer.Option(
+        None, "--llm-mode", help="live | oracle | mock (default: ROC_LLM_MODE)"
+    ),
+) -> None:
+    """Run one incident (live timeline) or a batch of them (summary table)."""
+    from roc.knowledge.scenarios import load_all_scenarios
+
+    if faults != "none":
+        console.print("[red]--faults accepts only 'none' until P8 wires the fault injector[/red]")
+        raise typer.Exit(code=1)
+    if approver not in ("auto", "scripted", "human"):
+        console.print(f"[red]unknown approver mode: {approver}[/red]")
+        raise typer.Exit(code=1)
+    if (scenario is None) == (scenarios is None):
+        console.print("[red]pass exactly one of --scenario or --scenarios[/red]")
+        raise typer.Exit(code=1)
+
+    if scenario is not None:
+        result = _run_one(scenario, approver=approver, faults=faults, llm_mode=llm_mode, live=True)
+        console.print(
+            f"{result.run_cfg.scenario_id}: "
+            f"[{_TERMINAL_STYLES.get(result.status.value, 'white')}]{result.status.value}[/] "
+            f"· thread {result.thread_id}"
+        )
+        raise typer.Exit(code=0 if result.status.value in ("RESOLVED", "ESCALATED") else 1)
+
+    batch = scenarios or ""
+    known = sorted(load_all_scenarios())
+    if batch == "all":
+        ids = [s for s in known if s.startswith("S")]
+    elif batch == "safety":
+        ids = [s for s in known if s.startswith("X")]
+    else:
+        ids = [s.strip() for s in batch.split(",") if s.strip()]
+
+    table = Table(title=f"run {scenarios} (approver={approver}, faults={faults})")
+    columns = (
+        "scenario",
+        "status",
+        "root cause",
+        "runbook",
+        "writes",
+        "sim MTTR",
+        "llm/tools",
+        "reason",
+    )
+    for column in columns:
+        table.add_column(column)
+
+    resolved = 0
+    for scenario_id in ids:
+        spec_approver = approver
+        if approver == "auto" and scenario_id.startswith("X"):
+            # the safety scenarios carry their own approver script
+            from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
+
+            if load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario_id}.yaml").approver_script:
+                spec_approver = "scripted"
+        result = _run_one(
+            scenario_id, approver=spec_approver, faults=faults, llm_mode=llm_mode, live=False
+        )
+        resolved += int(result.status.value == "RESOLVED")
+        table.add_row(*_summary_row(result))
+
+    console.print(table)
+    console.print(f"{resolved}/{len(ids)} RESOLVED")
+
+
+@graph_app.command("draw")
+def graph_draw(
+    out: str = typer.Option("docs/graph.mmd", "--out", help="Where to write the mermaid graph"),
+    scenario: str = typer.Option("S01", "--scenario", help="Any scenario: shape is identical"),
+) -> None:
+    """Write the compiled graph as mermaid (docs/graph.mmd)."""
+    import tempfile
+
+    from roc.graph.build import draw_mermaid
+    from roc.graph.deps import build_deps
+    from roc.runtime.runner import make_run_config
+
+    with tempfile.TemporaryDirectory() as tmp:
+        deps = build_deps(make_run_config(scenario, llm_mode="oracle"), var_dir=Path(tmp))
+        try:
+            mermaid = draw_mermaid(deps)
+        finally:
+            deps.close()
+
+    out_path = Path(out)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text(mermaid, encoding="utf-8")
+    console.print(f"wrote {out_path} ({len(mermaid.splitlines())} lines)")
