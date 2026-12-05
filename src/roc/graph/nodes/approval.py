@@ -22,6 +22,7 @@ from roc.graph.deps import HarnessDeps
 from roc.graph.state import IncidentState
 from roc.harness.approvals import build_request
 from roc.harness.context import RunCtx
+from roc.runtime.crash import crash_point
 
 
 def approval_gate(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
@@ -47,6 +48,7 @@ def approval_gate(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     )
 
     deps.approvals.ensure_requested(request, ctx)
+    crash_point("CR1", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
     decision = deps.approvals.get_decision(request.approval_id)
     if decision is None:

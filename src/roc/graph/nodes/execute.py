@@ -25,6 +25,7 @@ from roc.graph.state import IncidentState
 from roc.harness import audit
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError, NoRunbookMatch, PreconditionTimeout
+from roc.runtime.crash import crash_point
 
 
 def _ctx(deps: HarnessDeps, state: IncidentState, plan: RemediationPlan) -> RunCtx:
@@ -66,6 +67,7 @@ def _poll_check(deps: HarnessDeps, ctx: RunCtx, step: PlanStep) -> dict[str, Any
 def execute(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     plan = RemediationPlan.model_validate(state["plan"])
     ctx = _ctx(deps, state, plan)
+    crash_point("CR2", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
     executed: list[dict[str, Any]] = []
     for step in plan.steps:
@@ -74,6 +76,7 @@ def execute(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
             continue
         action = deps.executor.execute_write(step, ctx)
         executed.append(action.model_dump(mode="json"))
+        crash_point("CR4", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
     budget = dict(state.get("budget") or {})
     budget["tool_calls"] = sum(deps.executor.call_counts.values())

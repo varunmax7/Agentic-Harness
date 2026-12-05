@@ -33,6 +33,7 @@ from roc.harness import audit
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError
 from roc.harness.oracle import oracle_report
+from roc.runtime.crash import crash_point
 
 # `last_error["kind"]` (an exception class name) -> the reason to escalate under.
 ERROR_REASONS: dict[str, EscalationReason] = {
@@ -372,6 +373,8 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     )
 
     # Memory upsert on RESOLVED is P7's long-term memory; `deps.memory` is None until then.
+
+    crash_point("CR5", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
     return {
         "report": report.model_dump(mode="json"),

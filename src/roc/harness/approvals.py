@@ -173,6 +173,13 @@ class ApprovalsStore:
             return False
         return action_hash in json.loads(row["action_hashes_json"])
 
+    def thread_of(self, approval_id: str) -> str | None:
+        """The thread an approval belongs to — how `roc approve <id>` finds what to resume."""
+        row = self.conn.execute(
+            "SELECT thread_id FROM approvals WHERE approval_id = ?", (approval_id,)
+        ).fetchone()
+        return str(row["thread_id"]) if row is not None else None
+
     def pending_for(self, thread_id: str) -> ApprovalRequest | None:
         """The most recent pending approval for a thread, if any."""
         row = self.conn.execute(

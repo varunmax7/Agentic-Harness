@@ -22,6 +22,7 @@ from roc.harness.approvals import ApprovalsStore
 from roc.harness.context import RunCtx
 from roc.harness.errors import Halted, ToolArgsInvalid, ToolResultInvalid, UnapprovedWrite
 from roc.harness.registry import RunbookGuard, ToolRegistryProtocol, ToolRunner, ToolSpecProtocol
+from roc.runtime.crash import crash_point
 
 
 class ToolExecutor:
@@ -187,6 +188,7 @@ class ToolExecutor:
             )
             raise
 
+        crash_point("CR3", thread_id=ctx.thread_id, var_dir=self.var_dir)
         self.action_log.finish(key, True, result_dict)
         audit.emit(
             self.conn,
