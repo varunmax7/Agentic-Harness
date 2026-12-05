@@ -1,5 +1,5 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P5 (complete, branch `phase-5`) · Last gate passed: P5 · Next step: P6.1 (SQLite checkpoints, durable state and crash-resume)
+Current phase: P6 (complete, branch `phase-5`) · Last gate passed: P6 · Next step: P7.1 (long-term memory: Chroma, seed import, recall)
 
 > P3 and P4 were each built on their own branch in an isolated worktree (`.claude/worktrees/phase-3`
 > off 92adf60, `.claude/worktrees/phase-4` off ed8dab5) in parallel with each other; `phase-3` was
@@ -116,12 +116,47 @@ between. It bit several files this phase. Add the import and its first use in th
 | P5.4 Nodes, second half | done | `tests/unit/graph/nodes/test_plan.py`, `test_approval.py`, `test_execute.py`, `test_outcome.py`, `test_observe.py` (81) | (branch `phase-5`) | `plan`/`validate_plan`, `approval_gate` (§9.8.3), `execute`/`verify`, `escalate`/`write_report`/`fail`; `roc/graph/observe.py` maps every §9.3.3 condition to the read tool that observes it and expands runbook verification templates (`when`, `for_each_action`, `{{ }}`) |
 | P5.5 Routing and build | done | `tests/unit/graph/test_build.py` (9), `test_routing.py` (36) | (branch `phase-5`) | `roc/graph/build.py`: all twelve nodes, one conditional edge per routing function, returned uncompiled; `after_intake`/`after_recall_memory` added; `roc graph draw` → `docs/graph.mmd` |
 | P5.6 Runner v0 and CLI | done | `tests/integration/test_graph_e2e.py` (30) | (branch `phase-5`) | `roc/runtime/runner.py`: `Runner`, `make_run_config`, `run_scenario`; approver modes auto/scripted (human waits for P6); decisions recorded in the approvals table before resume (I9); `roc run --scenario` (live Rich timeline) and `--scenarios all\|safety\|<list>` (summary table) |
+| P5 audit fixes | done | `tests/unit/graph/test_routing.py` (45), `test_execute.py` (12) | (branch `phase-5`) | spec-auditor found two real bugs: four routers ignored `last_error` with healing on and routed on stale loop state (a halted run could report RESOLVED); `execute` returned `executed_actions` only on success, so a mid-plan failure erased writes that had already changed the world. Both fixed with regression tests; `escalate` hardened, a failed triage call now records a DEGRADED event, and the e2e action check moved to the grader's `action_matches` |
+| P6.1 SQLite checkpoints | done | `tests/unit/runtime/test_runner.py` (10) | (branch `phase-5`) | `SqliteSaver` at `var/checkpoints.db`, opened per graph interaction (§9.8.5); `durability="sync"` and `recursion_limit` from config; the `runs` table stores each thread's `RunConfig` so `resume` can rebuild an identical `HarnessDeps` from a thread id alone |
+| P6.2 Human approval UX | done | `tests/unit/test_cli_p6.py` (12) | (branch `phase-5`) | `roc approvals list [--pending]`/`show`, `roc approve`, `roc reject`; `--approver human` prints the approval card and exits `AWAITING_APPROVAL` with the exact command; `--interactive` asks inline; ids rendered unfolded + soft-wrapped so they can be pasted |
+| P6.3 Resume | done | `tests/unit/runtime/test_runner.py`, `tests/crash/` | (branch `phase-5`) | `Runner.resume()`/`decide()` per §9.8.5; `roc resume <thread>`, `roc state show`, `roc history` (a checkpoint per node, with the gap where the process was gone) |
+| P6.4 Crash points | done | `make test-crash` → 5 passed | (branch `phase-5`) | `roc/runtime/crash.py` + CR1–CR5 placements; marker files keep a resume from re-crashing on the same line; each case asserts exit 137, one agent rerun, one side effect, an intact audit chain and exactly one approval request + decision |
+| P6.5 Kill switch | done | `tests/unit/test_cli_p6.py` | (branch `phase-5`) | `roc halt --reason` / `roc unhalt`, both audited; gives I13's existing executor refusal an operator, and gives X05 a real CLI proof |
 
 Scope note: `roc/harness/prompt_fixtures.py` is a **fixture-only** stand-in for P5's `gather_evidence` node and P7's context digest (it calls `roc.mockenv.registry.call_tool` directly, the same testbed-level path P2's CLI uses — not the real executor). P5/P7 should replace its callers, not extend it.
 
 Parallel-build note: P3 (harness foundation — `db.py`, `audit.py`, `approvals.py`, `action_log.py`, `telemetry.py`, `executor.py`) was built concurrently by another session in worktree `.claude/worktrees/phase-3` (branch `phase-3`, off pre-P2 `main`). `src/roc/harness/errors.py` was coordinated byte-for-byte between both branches so it merges cleanly. `telemetry.py`/`audit.py` were intentionally left untouched here; `llm.py` resolves them via `importlib` at runtime with a no-op fallback, so P4 works standalone now and picks up real tracing/audit automatically once `phase-3` merges — no code change needed on this side.
 
 Merge-time fix (`phase-3` + `phase-4` -> `main`): `_span`'s assumed `(name, **attrs)` shape matched the real `telemetry.span`, but `_audit_emit`'s assumed `(event_type, payload, **kwargs)` shape did not match the real `audit.emit(conn, event_type, payload, actor, ctx, event_id=None)` (P4 was written before P3's `audit.py` existed, so the no-op stub's guessed signature was never checked against the real one) — `test_llm.py::test_mock_response_through_router_returns_a_parsed_model` and `::test_oracle_mode_end_to_end_for_s01` failed post-merge with `TypeError: emit() missing 3 required positional arguments`. Fixed by giving `LLMGateway` an optional `conn: sqlite3.Connection | None` (constructor) and `structured()` an optional `ctx: RunCtx | None` (per-call, mirroring `ToolExecutor`'s conn-at-init/ctx-per-call pattern), emitting `llm_called` only when both are supplied — existing P4 tests construct `LLMGateway` with neither, so they're unaffected; P5 wires the real ones in. `make check` green (295 passed, 5 skipped) after the fix.
+
+## P6 — durable state, human approval, crash-resume (branch `phase-5`)
+The shape that makes this work is that **nothing is remembered in a process**. A thread's
+`RunConfig` lives in the `runs` table and its graph state lives in `var/checkpoints.db`, so
+`roc resume <thread>` and `roc approve <id>` rebuild an identical `HarnessDeps` from the thread
+id alone. That is why the same code path serves three different situations — a pause for human
+approval, a crash, and a restart — and why `decide()` is just "record the decision, then
+resume": the approvals table is the truth (I9) and the resume payload is advisory.
+
+Judgment calls:
+
+- **`resume()` splits only on the first payload.** §9.8.5's logic (terminal? interrupted with a
+  decision? interrupted without one? mid-node?) decides what to send for the *first* invoke;
+  after that it joins `run()`'s approval-draining loop, because a resumed run can still hit a
+  later approval round (reject → re-plan → approve again).
+- **Crash markers are per (thread, point).** Without them `roc resume` would die on the very
+  line it is trying to get past. With them, the resumed process replays the node and walks
+  through.
+- **CR5 asserts one report, not one memory document.** §9.8.6 also expects a memory upsert
+  there; that is P7's, so the assertion is noted as pending in the test rather than faked.
+- **`crash_point` lives in `roc/runtime/` but CR3 fires inside `roc/harness/executor.py`**, so
+  the harness imports from runtime. That is the spec's own placement (§9.8.6 names the module
+  and puts CR3 in the executor) and there is no cycle, since `crash.py` only reaches back for
+  `telemetry.flush`.
+
+**Deferred on purpose:** P8's faults and healing (`--faults` still refuses anything but
+`none`), P7's memory (so CR5's memory assertion and `recall_memory` are still stubs), and the
+f30 crash variant §9.8.6 marks optional.
+
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.
@@ -130,6 +165,7 @@ Merge-time fix (`phase-3` + `phase-4` -> `main`): `_span`'s assumed `(name, **at
 - Gate P2 — PASS: `make check` green (139 passed, 5 skipped); `uv run roc scenario validate --all` → 25/25 valid; `uv run pytest tests/testbed -q` green, 20/20 S-scenarios solvable; `uv run roc world load S01 --run demo && uv run roc tools call fetch_logs --run demo --args '{"job_id":"settlement_batch"}'` → 383 lines including the `FileNotFoundError` signal; `docs/architecture.md` and `docs/testbed.md` written; spec-auditor subagent independently confirmed all P2.1–P2.9 criteria and invariants I3/I6/I7/I10/I12 MET. User signed off 2026-12-04; `data/.frozen` created, `git tag phase-2`.
 - Gate P4 — PASS (built on branch `phase-4`, merged into `main` 2026-12-04): `make check` green (253 passed, 5 skipped, mypy strict clean on `roc.harness.*`); `ROC_LLM_MODE=oracle uv run roc prompts render diagnose@v1 --scenario S01` renders successfully; invariant checks — only `llm.py`/`llm_router.py` import `litellm` (I1), zero `time.sleep` in `src/roc` (I6, pre-existing from P2). `uv run roc llm ping` (manual, needs real API keys) not run in this environment — leave for the user/CI with keys configured. `git tag phase-4` placed on the branch tip before merge.
 - Gate P5 — PASS (2026-12-05, branch `phase-5`): `ROC_LLM_MODE=oracle uv run roc run --scenarios all --faults none --approver auto` → **20/20 RESOLVED**, every one with its ground-truth root cause and runbook, 1–3 writes each, 4 LLM calls and 7–17 tool calls against budgets of 14/90. X01–X05 all reach their expected outcome and reason with zero real writes (APPROVAL_REJECTED, LOW_CONFIDENCE, PRECONDITION_TIMEOUT, LLM_REPAIR_EXHAUSTED, HALTED) — X05 needs the kill switch set, which the E2E test does directly and which becomes `roc halt` in P6.5, so its CLI proof today is `touch var/HALT`. `uv run roc audit verify` → `OK: 575 events verified`. `docs/graph.mmd` committed. `make check` green: 518 passed, 5 skipped, ruff + mypy strict clean.
+- Gate P6 — PASS (2026-12-05, branch `phase-5`): `make test-crash` → **5 passed (CR1–CR5)**, each asserting exit code 137 on the crashing process, a terminal RESOLVED after recovery, `roc audit verify` OK, exactly one approval request and one decision, and — per case — one agent rerun / one side effect per idempotency key / one report. `uv run roc run --scenario S01 --approver human` printed the approval card and exited AWAITING_APPROVAL; `uv run roc approve APR-INC-20261202-S01-46cb64-P1 --by varun` from a second process → **RESOLVED**. `uv run roc audit verify` → `OK: 28 events verified`. `uv run roc history thr-INC-20261202-S01-46cb64` → 12 checkpoints, one per node, with a visible 45s gap between `validate_plan` and `approval_gate` where no process was running. X05 now also has a CLI proof: `roc halt --reason` → `roc run --scenario X05` → ESCALATED/Halted with zero writes → `roc unhalt`. `make check` green: 573 passed, 5 skipped.
 
 ## Decisions (ADRs)
 ## Open issues
