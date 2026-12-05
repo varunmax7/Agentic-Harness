@@ -17,7 +17,7 @@ from roc.graph.deps import HarnessDeps
 from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
 from roc.harness.oracle import oracle_diagnose
-from roc.harness.prompt_fixtures import TAXONOMY, evidence_digest
+from roc.harness.prompt_vars import TAXONOMY, evidence_digest
 
 
 def _ctx(deps: HarnessDeps) -> RunCtx:

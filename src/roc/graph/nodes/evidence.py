@@ -22,7 +22,7 @@ from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError, RequiredToolUnavailable
 from roc.harness.oracle import oracle_triage
-from roc.harness.prompt_fixtures import TAXONOMY, evidence_digest, read_tool_catalog
+from roc.harness.prompt_vars import TAXONOMY, evidence_digest, read_tool_catalog
 
 
 def _ctx(deps: HarnessDeps) -> RunCtx:
@@ -54,6 +54,7 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     ctx = _ctx(deps)
     evidence: list[dict[str, Any]] = []
     tool_errors: list[dict[str, Any]] = []
+    healing_events: list[dict[str, Any]] = []
     next_id = len(state.get("evidence", [])) + 1
     required_tools = set(deps.config.evidence.required_tools)
 
@@ -138,15 +139,27 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
                 "evidence_digest": evidence_digest(
                     [Evidence.model_validate(e) for e in (state.get("evidence", []) + evidence)]
                 ),
-                "read_tool_catalog": read_tool_catalog(),
+                "read_tool_catalog": read_tool_catalog(deps.executor.registry),
                 "taxonomy": TAXONOMY,
             },
             TriageOutput,
             oracle_json=oracle_json,
             ctx=ctx,
         )
-    except HarnessError:
+    except HarnessError as exc:
+        # Probes are an enhancement, not a requirement, so a failed triage call degrades to
+        # "no probes" rather than failing the node — but it must not vanish silently, or an
+        # incident diagnosed off the base sweep alone looks indistinguishable from one that
+        # had its probes.
         structured = None
+        healing_events.append(
+            {
+                "type": HealingEventType.DEGRADED.value,
+                "target": "llm:triage",
+                "detail": f"triage call failed, continuing without probes: {exc}",
+                "at_sim": deps.clock.now().isoformat(),
+            }
+        )
 
     probes: list[ProbeRequest] = []
     prompt_versions = dict(state.get("prompt_versions") or {})
@@ -186,6 +199,7 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         "evidence": evidence,
         "tool_errors": tool_errors,
         "hypotheses": hypotheses,
+        "healing_events": healing_events,
         "budget": budget,
         "prompt_versions": prompt_versions,
     }

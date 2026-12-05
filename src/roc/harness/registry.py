@@ -30,6 +30,10 @@ class ToolSpecProtocol(Protocol):
 class ToolRegistryProtocol(Protocol):
     def get(self, name: str) -> ToolSpecProtocol: ...
 
+    def names(self) -> list[str]:
+        """Every tool this registry can resolve — what a prompt's tool catalog is built from."""
+        ...
+
 
 class ToolRunner(Protocol):
     """Actually invokes a tool against the world. Supplied by whoever wires the executor."""

@@ -253,3 +253,22 @@ def test_fail_without_a_recorded_error_still_records_a_failure(deps: HarnessDeps
     out = fail(diagnosed_state(deps), deps)  # type: ignore[arg-type]
     assert out["status"] == "FAILED"
     assert out["failure"]["message"]
+
+
+def test_escalate_still_escalates_when_the_action_list_is_malformed(deps: HarnessDeps) -> None:
+    """Its contract is "never raises": a packet it cannot fully render must still carry the
+    reason to the human, not die on the way."""
+    state = diagnosed_state(deps)
+    state["last_error"] = {
+        "kind": "Halted",
+        "message": "halted",
+        "node": "execute",
+        "reason": "Halted",
+    }
+    state["executed_actions"] = [{"not": "an executed action"}]
+
+    out = escalate(state, deps)  # type: ignore[arg-type]
+
+    assert out["escalation"]["reason"] == EscalationReason.HALTED.value
+    assert out["escalation"]["executed_actions"] == []
+    assert any("could not be rendered" in q for q in out["escalation"]["open_questions"])

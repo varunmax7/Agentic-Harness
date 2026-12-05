@@ -11,31 +11,13 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from roc.domain.enums import RootCause
 from roc.domain.evidence import Evidence
 from roc.harness.oracle import OracleError, oracle_diagnose
+from roc.harness.prompt_vars import TAXONOMY, evidence_digest
 from roc.knowledge.runbooks import Runbook
 from roc.knowledge.scenarios import ScenarioSpec
 from roc.mockenv.registry import REGISTRY, call_tool
 from roc.mockenv.world import World
-
-TAXONOMY_DESCRIPTIONS: dict[RootCause, str] = {
-    RootCause.LATE_INPUT_FILE: "an expected exchange file has not arrived by its expected time",
-    RootCause.CORRUPT_INPUT_FILE: "an exchange file arrived but failed its checksum",
-    RootCause.DISK_FULL: "a batch host's disk usage is at or above 90%",
-    RootCause.DB_POOL_EXHAUSTED: "a database connection pool is wedged at capacity",
-    RootCause.DB_LOCK_CONTENTION: "a database session is blocking others (lock timeout/deadlock)",
-    RootCause.UPSTREAM_FAILURE: "an upstream job failed or did not run, blocking a downstream job",
-    RootCause.STALE_REFERENCE_DATA: "fx_rates or security_master was not refreshed for the date",
-    RootCause.CERT_EXPIRED: "a TLS client or upload certificate has expired",
-    RootCause.POISON_MESSAGE: "a queue's head message cannot be deserialized and keeps retrying",
-    RootCause.BAD_CONFIG_CHANGE: "a recent configuration change broke the job",
-    RootCause.OUT_OF_MEMORY: "a job was OOM-killed while processing an oversized chunk",
-    RootCause.SCHEDULER_MISFIRE: "the scheduler missed a job's trigger window",
-    RootCause.UNKNOWN: "none of the above fits the symptoms",
-}
-
-TAXONOMY = "\n".join(f"- {rc.value}: {desc}" for rc, desc in TAXONOMY_DESCRIPTIONS.items())
 
 
 def _summarize(tool: str, result: dict[str, Any]) -> str:
@@ -90,10 +72,6 @@ def build_base_evidence(scenario: ScenarioSpec, run_dir: Path) -> list[Evidence]
         )
     world.close()
     return evidence
-
-
-def evidence_digest(evidence: list[Evidence]) -> str:
-    return "\n".join(f"{e.evidence_id}: {e.summary}" for e in evidence) or "(no evidence collected)"
 
 
 def read_tool_catalog() -> str:

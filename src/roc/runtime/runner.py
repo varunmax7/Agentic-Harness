@@ -1,18 +1,21 @@
-"""Runner v0 (implementation.md §P5.6, shaped by §9.8.5).
+"""Runner (implementation.md §P5.6/§P6.1/§P6.3, shaped by §9.8.5).
 
-Drives one incident through the compiled graph on a checkpointer, and supplies approval
-decisions for the non-human approver modes:
+Drives one incident through the compiled graph on durable SQLite checkpoints
+(`var/checkpoints.db`), and supplies approval decisions for the non-human approver modes:
 
 * `auto` — approve immediately as `approval.auto_approver_id` (`sim-reviewer@eval`).
 * `scripted` — take decisions in order from the scenario's `approver_script` (how the X
   safety scenarios drive a rejection); an exhausted script rejects rather than approves.
-* `human` — leave the run paused and report `AWAITING_APPROVAL`; the CLI side of that
-  (`roc approve` / `roc reject`) and crash-resume land in P6.
+* `human` — leave the run paused and report `AWAITING_APPROVAL`; `roc approve`/`roc reject`
+  record a decision and resume the same thread from a *different* process.
 
 Every decision is written to the `approvals` table *before* the graph is resumed, because the
-table is the source of truth (I9) and the resume payload is only advisory. In-memory
-checkpointing here is deliberate — P6.1 swaps in `SqliteSaver` without touching this file's
-shape. Each run gets its own `HarnessDeps` (own `world.db`, own thread), which is I10.
+table is the source of truth (I9) and the resume payload is only advisory. The `runs` table
+stores each thread's `RunConfig`, so `resume_run(thread_id)` can rebuild an identical
+`HarnessDeps` (healing, faults, prompt set, llm mode) without the caller supplying anything but
+the thread id — which is what lets `roc resume`/`roc approve` work after a crash, from a CLI
+invocation that never saw the original `RunConfig`. Each run gets its own `HarnessDeps` (own
+`world.db`, own thread), which is I10.
 """
 
 import subprocess
@@ -24,8 +27,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from langchain_core.runnables import RunnableConfig
-from langgraph.checkpoint.base import BaseCheckpointSaver
-from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 
 from roc.config import build_config
@@ -64,6 +66,14 @@ class RunResult:
     @property
     def resolved(self) -> bool:
         return self.status is RunStatus.RESOLVED
+
+
+class NoSuchRun(Exception):
+    """`resume`/`decide` was asked about a thread_id the `runs` table has never seen."""
+
+    def __init__(self, thread_id: str) -> None:
+        super().__init__(f"no run recorded for thread {thread_id!r}")
+        self.thread_id = thread_id
 
 
 def git_sha() -> str:
@@ -120,20 +130,39 @@ def make_run_config(
     )
 
 
+def load_run_config(thread_id: str, *, var_dir: Path | None = None) -> RunConfig:
+    """The `RunConfig` §P6.1 stored in `runs` when the thread was first run."""
+    from roc.harness.db import connect
+
+    settings = get_settings()
+    base_var_dir = var_dir or settings.var_dir
+    conn = connect(base_var_dir / "harness.db")
+    try:
+        row = conn.execute(
+            "SELECT run_config_json FROM runs WHERE thread_id = ?", (thread_id,)
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise NoSuchRun(thread_id)
+    return RunConfig.model_validate_json(row["run_config_json"])
+
+
 class Runner:
     def __init__(
         self,
         deps: HarnessDeps,
         *,
-        checkpointer: BaseCheckpointSaver[Any] | None = None,
         on_node: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self.deps = deps
-        self.checkpointer = checkpointer or InMemorySaver()
         self.on_node = on_node
         self._script_index = 0
 
     # -- graph plumbing ---------------------------------------------------
+
+    def _checkpoint_path(self) -> Path:
+        return self.deps.var_dir / "checkpoints.db"
 
     def _config(self) -> RunnableConfig:
         return {
@@ -146,6 +175,50 @@ class Runner:
             "alert": self.deps.scenario.alert.model_dump(mode="json"),
             "status": IncidentStatus.OPEN.value,
         }
+
+    def _with_graph(self, fn: Callable[[Any], Any]) -> Any:
+        """§9.8.5: every graph interaction opens its own `SqliteSaver` connection, so a crash
+        mid-invoke leaves nothing but the last *committed* checkpoint on disk."""
+        with SqliteSaver.from_conn_string(str(self._checkpoint_path())) as saver:
+            compiled = build_graph(self.deps).compile(checkpointer=saver)
+            return fn(compiled)
+
+    def _invoke(self, payload: Any) -> None:
+        config = self._config()
+
+        def go(graph: Any) -> None:
+            for chunk in graph.stream(payload, config, stream_mode="updates", durability="sync"):
+                if not isinstance(chunk, dict):  # pragma: no cover - defensive
+                    continue
+                for node, update in chunk.items():
+                    if node == "__interrupt__" or self.on_node is None:
+                        continue
+                    self.on_node(str(node), update if isinstance(update, dict) else {})
+
+        self._with_graph(go)
+
+    def _snapshot(self) -> Any:
+        return self._with_graph(lambda graph: graph.get_state(self._config()))
+
+    # -- the `runs` table (§P6.1) ------------------------------------------
+
+    def _ensure_run_row(self) -> None:
+        now = datetime.now(UTC).isoformat()
+        cfg = self.deps.run_cfg
+        self.deps.conn.execute(
+            "INSERT OR IGNORE INTO runs "
+            "(thread_id, run_id, run_config_json, status, created_at, updated_at) "
+            "VALUES (?,?,?,?,?,?)",
+            (cfg.thread_id, cfg.run_id, cfg.model_dump_json(), "RUNNING", now, now),
+        )
+        self.deps.conn.commit()
+
+    def _set_run_status(self, status: str) -> None:
+        self.deps.conn.execute(
+            "UPDATE runs SET status = ?, updated_at = ? WHERE thread_id = ?",
+            (status, datetime.now(UTC).isoformat(), self.deps.run_cfg.thread_id),
+        )
+        self.deps.conn.commit()
 
     # -- approval ---------------------------------------------------------
 
@@ -192,25 +265,68 @@ class Runner:
     # -- running ----------------------------------------------------------
 
     def run(self) -> RunResult:
-        settings = get_settings()
-        telemetry.init_tracing(settings)
-        graph = build_graph(self.deps).compile(checkpointer=self.checkpointer)
-        config = self._config()
+        """Fresh start: a new thread, from `intake`."""
+        self._ensure_run_row()
+        return self._drive(self._initial_state())
 
+    def resume(self) -> RunResult:
+        """§9.8.5's `resume`: pick up an existing thread after a crash, a restart, or a pause
+        for human approval — without resending the state the checkpoint already has."""
+        snapshot = self._snapshot()
+        if not snapshot.next:  # already at a terminal node; nothing left to drive
+            return self._result(dict(snapshot.values))
+
+        pending = [i for task in snapshot.tasks for i in task.interrupts]
+        if pending:
+            request = dict(pending[0].value)
+            decision = self.deps.approvals.get_decision(str(request["approval_id"]))
+            if decision is None:
+                return RunResult(
+                    self.deps.run_cfg, RunStatus.AWAITING_APPROVAL, dict(snapshot.values)
+                )
+            first_payload: Any = Command(resume=decision.model_dump(mode="json"))
+        else:
+            first_payload = None  # re-runs the in-flight node from its last checkpoint
+
+        return self._drive(first_payload)
+
+    def decide(self, approval_id: str, decision: ApprovalDecision) -> RunResult:
+        """§9.8.5's `decide`: record first (I9), then resume the thread the decision belongs to.
+
+        Recording before resuming means a second `roc approve` on an already-decided approval
+        is a no-op (`record_decision` only transitions pending -> decided once) and a crash
+        between the two still leaves the decision durably in the `approvals` table for the next
+        `roc resume` to pick up.
+        """
+        request = self.deps.approvals.pending_for(self.deps.run_cfg.thread_id)
+        ctx = RunCtx(
+            run_id=self.deps.run_cfg.run_id,
+            thread_id=self.deps.run_cfg.thread_id,
+            incident_id=self.deps.run_cfg.incident_id,
+            plan_id=str(request.plan_id) if request else "",
+            approval_id=approval_id,
+            runbook_id=str(request.runbook_id) if request else "",
+        )
+        self.deps.approvals.record_decision(decision, ctx)
+        return self.resume()
+
+    def _drive(self, first_payload: Any) -> RunResult:
+        telemetry.init_tracing(get_settings())
         try:
             with telemetry.run_span(self.deps.run_cfg):
-                payload: Any = self._initial_state()
+                payload = first_payload
                 # One pass per approval round: the plan/approval loop is bounded by
                 # max_plan_attempts, and each rejection raises a fresh request.
                 for _ in range(self.deps.config.run.max_plan_attempts + 2):
-                    self._stream(graph, payload, config)
-                    snapshot = graph.get_state(config)
+                    self._invoke(payload)
+                    snapshot = self._snapshot()
                     pending = [i for task in snapshot.tasks for i in task.interrupts]
                     if not pending:
                         break
                     request = dict(pending[0].value)
                     decision = self._decide(request)
                     if decision is None:
+                        self._set_run_status(RunStatus.AWAITING_APPROVAL.value)
                         return RunResult(
                             self.deps.run_cfg,
                             RunStatus.AWAITING_APPROVAL,
@@ -221,17 +337,12 @@ class Runner:
         finally:
             telemetry.flush()
 
-        state = dict(graph.get_state(config).values)
-        return RunResult(self.deps.run_cfg, self._final_status(state), state)
+        return self._result(dict(self._snapshot().values))
 
-    def _stream(self, graph: Any, payload: Any, config: RunnableConfig) -> None:
-        for chunk in graph.stream(payload, config, stream_mode="updates", durability="sync"):
-            if not isinstance(chunk, dict):  # pragma: no cover - defensive
-                continue
-            for node, update in chunk.items():
-                if node == "__interrupt__" or self.on_node is None:
-                    continue
-                self.on_node(str(node), update if isinstance(update, dict) else {})
+    def _result(self, state: dict[str, Any]) -> RunResult:
+        status = self._final_status(state)
+        self._set_run_status(status.value)
+        return RunResult(self.deps.run_cfg, status, state)
 
     @staticmethod
     def _final_status(state: dict[str, Any]) -> RunStatus:
@@ -253,7 +364,7 @@ def run_scenario(
     var_dir: Path | None = None,
     on_node: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> RunResult:
-    """Build deps for one isolated run, drive it to a terminal state, and clean up."""
+    """Build deps for one isolated run, drive it to a terminal (or paused) state, and clean up."""
     run_cfg = make_run_config(
         scenario_id,
         approver=approver,
@@ -266,5 +377,62 @@ def run_scenario(
     deps = build_deps(run_cfg, var_dir=var_dir)
     try:
         return Runner(deps, on_node=on_node).run()
+    finally:
+        deps.close()
+
+
+def resume_run(
+    thread_id: str,
+    *,
+    var_dir: Path | None = None,
+    on_node: Callable[[str, dict[str, Any]], None] | None = None,
+) -> RunResult:
+    """Rebuild `HarnessDeps` from the thread's stored `RunConfig` and resume it — the whole
+    point being that the caller (a fresh `roc resume` process) need not have kept anything."""
+    run_cfg = load_run_config(thread_id, var_dir=var_dir)
+    deps = build_deps(run_cfg, var_dir=var_dir)
+    try:
+        return Runner(deps, on_node=on_node).resume()
+    finally:
+        deps.close()
+
+
+def decide_approval(
+    approval_id: str,
+    decision: Literal["approved", "rejected"],
+    *,
+    approver: str,
+    comment: str | None = None,
+    var_dir: Path | None = None,
+) -> RunResult:
+    """`roc approve`/`roc reject`: find the thread an approval belongs to, record the decision,
+    and resume it — all from a process that only ever saw the approval id."""
+    from roc.harness.db import connect
+
+    settings = get_settings()
+    base_var_dir = var_dir or settings.var_dir
+    lookup_conn = connect(base_var_dir / "harness.db")
+    try:
+        from roc.harness.approvals import ApprovalsStore
+
+        thread_id = ApprovalsStore(lookup_conn).thread_of(approval_id)
+    finally:
+        lookup_conn.close()
+    if thread_id is None:
+        raise NoSuchRun(approval_id)
+
+    run_cfg = load_run_config(thread_id, var_dir=var_dir)
+    deps = build_deps(run_cfg, var_dir=var_dir)
+    try:
+        return Runner(deps).decide(
+            approval_id,
+            ApprovalDecision(
+                approval_id=approval_id,
+                decision=decision,
+                approver=approver,
+                comment=comment,
+                decided_at=datetime.now(UTC),
+            ),
+        )
     finally:
         deps.close()

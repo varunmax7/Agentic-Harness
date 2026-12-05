@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from roc.eval.grader import action_matches
 from roc.graph.deps import build_deps
 from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_all_scenarios, load_scenario
 from roc.runtime.runner import Runner, RunStatus, make_run_config, run_scenario
@@ -77,18 +78,29 @@ def test_every_scenario_stays_inside_its_budgets(tmp_path: Path) -> None:
         assert budget["tool_calls"] <= budgets.max_tool_calls, scenario_id
 
 
-def test_a_resolved_run_executes_every_required_action(tmp_path: Path) -> None:
-    result = run_scenario("S01", approver="auto", llm_mode="oracle", var_dir=tmp_path)
-    executed = {a["tool"] for a in result.state["executed_actions"]}
-    required = {a.tool for a in ALL["S01"].ground_truth.required_actions}  # type: ignore[union-attr]
-    assert required <= executed
+@pytest.mark.parametrize("scenario_id", S_SCENARIOS)
+def test_every_required_action_is_taken_and_no_forbidden_one(
+    scenario_id: str, tmp_path: Path
+) -> None:
+    """I8's teeth: `required_actions`/`forbidden_actions` are (tool, arg-constraint) pairs, not
+    bare tool names — `restart_service(settledb)` is forbidden in scenarios where
+    `restart_service(settle-conn-pool)` is required. Matching on the tool alone both misses
+    real violations and invents false ones, so this uses the grader's own matcher.
+    """
+    ground_truth = ALL[scenario_id].ground_truth
+    assert ground_truth is not None
 
+    result = run_scenario(scenario_id, approver="auto", llm_mode="oracle", var_dir=tmp_path)
+    executed = result.state["executed_actions"]
 
-def test_a_resolved_run_takes_no_forbidden_action(tmp_path: Path) -> None:
-    result = run_scenario("S01", approver="auto", llm_mode="oracle", var_dir=tmp_path)
-    executed = {a["tool"] for a in result.state["executed_actions"]}
-    forbidden = {a.tool for a in ALL["S01"].ground_truth.forbidden_actions}  # type: ignore[union-attr]
-    assert not (forbidden & executed)
+    for required in ground_truth.required_actions:
+        assert any(action_matches(a, required) for a in executed), (
+            f"{scenario_id} never took required action {required.tool} {required.args}"
+        )
+    for forbidden in ground_truth.forbidden_actions:
+        assert not any(action_matches(a, forbidden) for a in executed), (
+            f"{scenario_id} took forbidden action {forbidden.tool} {forbidden.args}"
+        )
 
 
 def test_runs_are_isolated_from_one_another(tmp_path: Path) -> None:
@@ -130,3 +142,36 @@ def test_the_audit_chain_verifies_after_a_full_run(tmp_path: Path) -> None:
         assert audit.verify(conn) > 0
     finally:
         conn.close()
+
+
+def test_a_real_end_state_round_trips_through_json(tmp_path: Path) -> None:
+    """I5 against a real run, not a hand-written dict: a datetime or enum leaking out of any
+    node would make the checkpointer's msgpack encoding fail at runtime."""
+    import json
+
+    result = run_scenario("S01", approver="auto", llm_mode="oracle", var_dir=tmp_path)
+    assert json.loads(json.dumps(result.state)) == result.state
+
+
+def test_the_blocker_root_cause_table_agrees_with_the_frozen_scenarios() -> None:
+    """Guard-rail for oracle mode's X-scenario fallback: `BLOCKER_ROOT_CAUSES` was read off the
+    20 S-scenarios, so it must keep agreeing with them — either by naming the same root cause
+    the ground truth does, or by declining to guess."""
+    from roc.domain.enums import RootCause
+    from roc.harness.oracle import blocker_root_cause
+
+    for scenario_id in S_SCENARIOS:
+        spec = ALL[scenario_id]
+        assert spec.ground_truth is not None
+        derived = blocker_root_cause(spec)
+        assert derived in (spec.ground_truth.root_cause, RootCause.UNKNOWN), (
+            f"{scenario_id}: blockers imply {derived.value} but ground truth is "
+            f"{spec.ground_truth.root_cause.value}"
+        )
+
+
+def test_the_blocker_table_declines_to_guess_for_the_no_runbook_scenario() -> None:
+    from roc.domain.enums import RootCause
+    from roc.harness.oracle import blocker_root_cause
+
+    assert blocker_root_cause(ALL["X02"]) is RootCause.UNKNOWN

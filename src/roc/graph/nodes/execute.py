@@ -70,17 +70,29 @@ def execute(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     crash_point("CR2", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
     executed: list[dict[str, Any]] = []
+    failure: HarnessError | None = None
     for step in plan.steps:
-        if step.kind == "check":
-            _poll_check(deps, ctx, step)
-            continue
-        action = deps.executor.execute_write(step, ctx)
+        try:
+            if step.kind == "check":
+                _poll_check(deps, ctx, step)
+                continue
+            action = deps.executor.execute_write(step, ctx)
+        except HarnessError as exc:
+            # Whatever already landed has to survive into state: the world has changed, the
+            # action log and the audit chain know about it, and the escalation packet and the
+            # report are built from `executed_actions`. Letting the error unwind the whole
+            # node would hand a human an escalation that claims nothing was touched.
+            failure = exc
+            break
         executed.append(action.model_dump(mode="json"))
         crash_point("CR4", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
     budget = dict(state.get("budget") or {})
     budget["tool_calls"] = sum(deps.executor.call_counts.values())
-    return {"executed_actions": executed, "budget": budget}
+    out: dict[str, Any] = {"executed_actions": executed, "budget": budget}
+    if failure is not None:
+        out["last_error"] = failure.to_state(node="execute")
+    return out
 
 
 def verify(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:

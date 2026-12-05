@@ -17,11 +17,18 @@ ESCALATE: Final = "escalate"
 FAIL: Final = "fail"
 
 
-def _unhealed_error(state: IncidentState, config: HarnessConfig) -> str | None:
-    """The universal first-match rule: `last_error` set and healing off -> `fail`."""
-    if state.get("last_error") is not None and not config.healing.enabled:
-        return FAIL
-    return None
+def _error_route(state: IncidentState, config: HarnessConfig) -> str | None:
+    """Both error rules, in the order §9.7.4 lists them, or None when there is no error.
+
+    The table spells the second rule out only on some rows (`gather_evidence`, `diagnose`,
+    `plan`), but it has to hold for every node: once `last_error` is set, the fields a router
+    would otherwise read (`validation`, `approval`, `executed_actions`, `verification`) may
+    still hold the *previous* loop iteration's values, and routing on those would carry a
+    failed run forward as if it had succeeded. So this is the first check in every router.
+    """
+    if state.get("last_error") is None:
+        return None
+    return FAIL if not config.healing.enabled else ESCALATE
 
 
 def after_intake(state: IncidentState, config: HarnessConfig) -> str:
@@ -34,28 +41,22 @@ def after_intake(state: IncidentState, config: HarnessConfig) -> str:
 
 
 def after_gather_evidence(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
-    if state.get("last_error") is not None:
-        return ESCALATE
     return "recall_memory"
 
 
 def after_recall_memory(state: IncidentState, config: HarnessConfig) -> str:
     """Also not in the §9.7.4 table — `recall_memory` never raises, so its only error path is
     the universal one the node wrapper can still produce (a failed pre-flight budget check)."""
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
-    if state.get("last_error") is not None:
-        return ESCALATE
     return "diagnose"
 
 
 def after_diagnose(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
-    if state.get("last_error") is not None:
-        return ESCALATE
     diagnosis = state.get("diagnosis")
     if diagnosis is None:
         return ESCALATE
@@ -67,15 +68,13 @@ def after_diagnose(state: IncidentState, config: HarnessConfig) -> str:
 
 
 def after_plan(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
-    if state.get("last_error") is not None:
-        return ESCALATE
     return "validate_plan"
 
 
 def after_validate_plan(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
     validation = state.get("validation")
     ok = bool(validation and validation.get("ok"))
@@ -87,7 +86,7 @@ def after_validate_plan(state: IncidentState, config: HarnessConfig) -> str:
 
 
 def after_approval_gate(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
     approval = state.get("approval") or {}
     decision = approval.get("decision")
@@ -100,7 +99,7 @@ def after_approval_gate(state: IncidentState, config: HarnessConfig) -> str:
 
 
 def after_execute(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
     executed_actions = state.get("executed_actions") or []
     if executed_actions and all(action.get("ok") for action in executed_actions):
@@ -109,7 +108,7 @@ def after_execute(state: IncidentState, config: HarnessConfig) -> str:
 
 
 def after_verify(state: IncidentState, config: HarnessConfig) -> str:
-    if (route := _unhealed_error(state, config)) is not None:
+    if (route := _error_route(state, config)) is not None:
         return route
     verification = state.get("verification")
     passed = bool(verification and verification.get("passed"))

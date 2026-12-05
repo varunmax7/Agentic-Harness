@@ -1,7 +1,13 @@
+from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import diagnosed_state, record_decision_for  # type: ignore[import-not-found]
+from conftest import (  # type: ignore[import-not-found]
+    diagnosed_state,
+    evidence_entry,
+    record_decision_for,
+    run_cfg_for,
+)
 
 from roc.domain.plan import PlanStep
 from roc.graph.deps import HarnessDeps
@@ -110,10 +116,115 @@ def test_execute_replays_an_already_applied_write_instead_of_repeating_it(
 
 
 def test_execute_refuses_every_write_while_halt_is_set(deps: HarnessDeps) -> None:
+    """I13: the kill switch stops the write and the node reports it as `last_error` (so
+    routing escalates with HALTED) rather than letting the error unwind the node."""
     state = _approved_state(deps)
     (deps.var_dir / "HALT").write_text("stop")
-    with pytest.raises(Halted):
-        execute(state, deps)  # type: ignore[arg-type]
+
+    out = execute(state, deps)  # type: ignore[arg-type]
+
+    assert out["executed_actions"] == []
+    assert out["last_error"]["kind"] == Halted.__name__
+    assert deps.world.conn.execute("SELECT COUNT(*) AS n FROM side_effects").fetchone()["n"] == 0
+
+
+def test_execute_keeps_the_writes_that_already_landed_when_a_later_step_fails(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    """Regression: a mid-plan failure used to unwind the whole node, so a write that had
+    already changed the world was missing from `executed_actions` — and therefore from the
+    escalation packet and the report, which told a human nothing had been touched.
+
+    S02's RB-01 is the real two-write plan: purge the disk, then rerun the job.
+    """
+    from roc.domain.diagnosis import Affected, Diagnosis
+    from roc.graph.deps import build_deps
+
+    deps = build_deps(run_cfg_for("S02"), var_dir=tmp_path)
+    try:
+        scenario = deps.scenario
+        assert scenario.ground_truth is not None
+        state: dict[str, Any] = {
+            "alert": scenario.alert.model_dump(mode="json"),
+            "status": "PLANNING",
+            "incident_id": deps.run_cfg.incident_id,
+            "thread_id": deps.run_cfg.thread_id,
+            "diagnosis": Diagnosis(
+                root_cause=scenario.ground_truth.root_cause,
+                summary=scenario.alert.summary,
+                evidence_refs=["E1"],
+                affected=Affected.model_validate(scenario.oracle.affected),
+                confidence=0.9,
+            ).model_dump(mode="json"),
+            # RB-01 binds `host` to a query_metrics record showing the disk at or above 90%.
+            "evidence": [
+                evidence_entry(
+                    "E1",
+                    "query_metrics",
+                    {"metric": "disk_used_pct", "latest": 97},
+                    {"target": "batch-01"},
+                )
+            ],
+            "feedback": [],
+            "plan_attempt": 0,
+            "job_sheet": [],
+            "executed_actions": [],
+            "budget": {},
+            "prompt_versions": {},
+        }
+        state["plan"] = plan(state, deps)["plan"]  # type: ignore[arg-type]
+        writes = [s for s in state["plan"]["steps"] if s["kind"] == "action"]
+        assert [s["tool"] for s in writes] == ["purge_temp_files", "rerun_job"]
+
+        record_decision_for(deps, state)
+        state.update(approval_gate(state, deps))  # type: ignore[arg-type]
+
+        original_execute_write = deps.executor.execute_write
+        calls: list[str] = []
+
+        def failing_execute_write(step: Any, ctx: Any) -> Any:
+            calls.append(step.tool)
+            if len(calls) > 1:
+                raise Halted()  # e.g. the kill switch landing mid-plan
+            return original_execute_write(step, ctx)
+
+        monkeypatch.setattr(deps.executor, "execute_write", failing_execute_write)
+        out = execute(state, deps)  # type: ignore[arg-type]
+
+        assert calls == ["purge_temp_files", "rerun_job"]
+        assert [a["tool"] for a in out["executed_actions"]] == ["purge_temp_files"], (
+            "the write that landed before the failure is still recorded in state"
+        )
+        assert out["last_error"]["kind"] == Halted.__name__
+        # and it really did change the world, which is why losing it was dangerous
+        side_effects = deps.world.conn.execute("SELECT COUNT(*) AS n FROM side_effects").fetchone()[
+            "n"
+        ]
+        assert side_effects == 1
+    finally:
+        deps.close()
+
+
+def test_execute_reports_a_precondition_timeout_as_last_error(deps: HarnessDeps) -> None:
+    state = _approved_state(deps)
+    plan = dict(state["plan"])
+    plan["steps"] = [
+        {
+            "index": 0,
+            "kind": "check",
+            "tool": "check_file_arrival",
+            "args": {"source": "bse", "file_type": "trades", "business_date": "2026-12-02"},
+            "rationale": "never arrives",
+            "until": {"field": "present", "equals": True},
+            "wait": {"max_polls": 2, "interval_s": 60},
+        }
+    ]
+    state["plan"] = plan
+
+    out = execute(state, deps)  # type: ignore[arg-type]
+
+    assert out["executed_actions"] == []
+    assert out["last_error"]["kind"] == PreconditionTimeout.__name__
 
 
 # -------------------------------------------------------------------------------- verify

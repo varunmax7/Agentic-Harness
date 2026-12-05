@@ -250,3 +250,87 @@ def test_after_recall_memory_fails_with_healing_off(config: HarnessConfig) -> No
         }
     )
     assert routing.after_recall_memory(state, config) == "fail"
+
+
+# ----------------------------------------------- last_error outranks stale state everywhere
+
+Router = Callable[[IncidentState, HarnessConfig], str]
+
+# Each pairs a router with state that would route *forward* if last_error were ignored.
+STALE_STATE_ROUTERS: list[tuple[Router, dict[str, object]]] = [
+    (
+        routing.after_validate_plan,
+        {"validation": {"ok": True, "errors": [], "write_step_indexes": []}},
+    ),
+    (
+        routing.after_approval_gate,
+        {"approval": {"request": {}, "decision": {"decision": "approved"}}},
+    ),
+    (routing.after_execute, {"executed_actions": [{"step_index": 0, "ok": True}]}),
+    (routing.after_verify, {"verification": {"passed": True, "checks": []}}),
+]
+
+
+@pytest.mark.parametrize(
+    ("fn", "stale"), STALE_STATE_ROUTERS, ids=lambda v: getattr(v, "__name__", "state")
+)
+def test_last_error_escalates_rather_than_trusting_stale_state(
+    fn: Router,
+    stale: dict[str, object],
+    config: HarnessConfig,
+) -> None:
+    """Regression: with healing on, these four routers used to skip `last_error` entirely and
+    route on fields left over from the previous loop iteration — so a run that was halted or
+    crashed mid-remediation could be carried forward and reported as RESOLVED."""
+    state = _state(
+        last_error={"node": "x", "kind": "Halted", "reason": "Halted", "message": "halted"},
+        **stale,
+    )
+    assert config.healing.enabled is True
+    assert fn(state, config) == "escalate"
+
+
+@pytest.mark.parametrize(
+    ("fn", "stale"), STALE_STATE_ROUTERS, ids=lambda v: getattr(v, "__name__", "state")
+)
+def test_last_error_with_healing_off_fails_rather_than_trusting_stale_state(
+    fn: Router,
+    stale: dict[str, object],
+    config: HarnessConfig,
+) -> None:
+    config.healing.enabled = False
+    state = _state(
+        last_error={"node": "x", "kind": "Halted", "reason": "Halted", "message": "halted"},
+        **stale,
+    )
+    assert fn(state, config) == "fail"
+
+
+def test_routers_do_not_mutate_the_state_they_are_given(config: HarnessConfig) -> None:
+    """The other half of I14's "pure": a router must not touch its inputs."""
+    import copy
+
+    state = _state(
+        diagnosis={"root_cause": RootCause.DISK_FULL.value, "confidence": 0.9},
+        validation={"ok": True, "errors": [], "write_step_indexes": []},
+        approval={"request": {}, "decision": {"decision": "approved"}},
+        executed_actions=[{"step_index": 0, "ok": True}],
+        verification={"passed": True, "checks": []},
+    )
+    before = copy.deepcopy(state)
+    for fn in (
+        routing.after_intake,
+        routing.after_gather_evidence,
+        routing.after_recall_memory,
+        routing.after_diagnose,
+        routing.after_plan,
+        routing.after_validate_plan,
+        routing.after_approval_gate,
+        routing.after_execute,
+        routing.after_verify,
+        routing.after_escalate,
+        routing.after_write_report,
+        routing.after_fail,
+    ):
+        fn(state, config)
+    assert state == before

@@ -18,6 +18,8 @@ from contextlib import suppress
 from datetime import UTC, datetime
 from typing import Any
 
+from pydantic import ValidationError
+
 from roc.domain.alert import Alert
 from roc.domain.enums import EscalationReason, IncidentStatus, RootCause
 from roc.domain.ids import new_event_id
@@ -106,14 +108,28 @@ def escalate(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         f"(diagnosis={diagnosis.get('root_cause', 'UNKNOWN')})"
     )
     open_questions = [last_error["message"]] if last_error.get("message") else []
-    packet = EscalationPacket(
-        reason=reason,
-        summary=summary[:600],
-        tried=tried,
-        executed_actions=[a for a in state.get("executed_actions", [])],  # type: ignore[misc]
-        evidence_refs=[str(e.get("evidence_id")) for e in state.get("evidence", [])],
-        open_questions=open_questions,
-    )
+    try:
+        packet = EscalationPacket(
+            reason=reason,
+            summary=summary[:600],
+            tried=tried,
+            executed_actions=[a for a in state.get("executed_actions", [])],  # type: ignore[misc]
+            evidence_refs=[str(e.get("evidence_id")) for e in state.get("evidence", [])],
+            open_questions=open_questions,
+        )
+    except ValidationError as exc:
+        # The action list is coerced out of raw state, so a malformed entry would otherwise
+        # raise *here* — at the exact moment the run is trying to hand over to a human. The
+        # contract is that this node never raises, so drop to a packet that still carries the
+        # reason and says what could not be rendered.
+        packet = EscalationPacket(
+            reason=reason,
+            summary=summary[:600],
+            tried=tried,
+            executed_actions=[],
+            evidence_refs=[],
+            open_questions=[*open_questions, f"executed actions could not be rendered: {exc}"],
+        )
 
     ctx = _ctx(deps, state)
     # Best effort, both of them: this node's contract is that it never raises, and an

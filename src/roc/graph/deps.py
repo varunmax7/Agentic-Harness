@@ -45,7 +45,7 @@ from roc.knowledge.runbooks import (
 )
 from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, ScenarioSpec, load_scenario
 from roc.mockenv.clock import SimClock
-from roc.mockenv.registry import call_tool, get_spec
+from roc.mockenv.registry import REGISTRY, call_tool, get_spec
 from roc.mockenv.world import World
 from roc.settings import get_settings
 
@@ -55,6 +55,9 @@ class _MockToolRegistry:
 
     def get(self, name: str) -> ToolSpecProtocol:
         return get_spec(name)  # type: ignore[return-value]
+
+    def names(self) -> list[str]:
+        return sorted(REGISTRY)
 
 
 def _make_tool_runner(world: World) -> ToolRunner:

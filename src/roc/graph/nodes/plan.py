@@ -25,7 +25,7 @@ from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError, NoRunbookMatch
 from roc.harness.oracle import OracleError, oracle_plan
-from roc.harness.prompt_fixtures import evidence_digest
+from roc.harness.prompt_vars import evidence_digest
 from roc.knowledge.runbooks import Runbook, RunbookError, align_steps, match_plan
 
 CANDIDATE_NEAREST = 2
