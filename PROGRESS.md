@@ -153,3 +153,8 @@ Merge-time fix (`phase-3` + `phase-4` -> `main`): `_span`'s assumed `(name, **at
   "no module outside roc.harness imports roc.mockenv.tools directly" scan — because `roc.mockenv`
   isn't wired in anywhere yet (see the first open issue above). Replace it with the real scan once
   P5.2's `build_deps()` wires the concrete registry in.
+- **For P6's crash-resume work:** `executed_actions` uses an `operator.add` reducer, so re-entering
+  `execute` after a resume appends a second entry for the same action (the replay, with
+  `replayed: true`) rather than replacing the first. That is right for the audit trail and the
+  routing check still passes, but CR3/CR4 should decide whether the report's `actions` list ought
+  to collapse replays of the same `idempotency_key`.

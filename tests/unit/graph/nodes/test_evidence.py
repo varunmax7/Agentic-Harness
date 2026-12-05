@@ -122,3 +122,4 @@ def test_recall_memory_returns_empty_and_degraded(deps: Any) -> None:
     assert out["memory_hits"] == []
     assert out["healing_events"][0]["type"] == "DEGRADED"
     assert out["healing_events"][0]["target"] == "memory"
+    assert out["healing_events"][0]["at_sim"], "a healing event carries the sim time it happened at"

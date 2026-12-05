@@ -192,7 +192,7 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
 
 
 def recall_memory(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
-    del state, deps  # P7 not built yet; always degrades, never fatal
+    del state  # P7's long-term memory isn't built yet; always degrades, never fatal
     return {
         "memory_hits": [],
         "healing_events": [
@@ -200,7 +200,7 @@ def recall_memory(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
                 "type": HealingEventType.DEGRADED.value,
                 "target": "memory",
                 "detail": "roc.harness.memory not built yet (P7)",
-                "at_sim": None,
+                "at_sim": deps.clock.now().isoformat(),
             }
         ],
     }
