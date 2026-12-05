@@ -80,3 +80,18 @@ class RunbookViolation(HarnessError):
         super().__init__(f"{runbook_id}: {tool} not allowed: {detail}")
         self.runbook_id = runbook_id
         self.tool = tool
+
+
+class InvalidAlert(HarnessError):
+    """`intake` received an alert dict that fails `roc.domain.alert.Alert` validation."""
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"invalid alert: {detail}")
+
+
+class RequiredToolUnavailable(HarnessError):
+    """`gather_evidence`'s base sweep could not complete a tool in `evidence.required_tools`."""
+
+    def __init__(self, tool: str, detail: str) -> None:
+        super().__init__(f"required tool unavailable: {tool}: {detail}")
+        self.tool = tool

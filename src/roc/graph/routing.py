@@ -24,6 +24,15 @@ def _unhealed_error(state: IncidentState, config: HarnessConfig) -> str | None:
     return None
 
 
+def after_intake(state: IncidentState, config: HarnessConfig) -> str:
+    """Not in the §9.7.4 table (intake has no row there); its own node contract is explicit:
+    "invalid alert -> fail" — unlike every other node, intake never escalates."""
+    del config
+    if state.get("last_error") is not None:
+        return FAIL
+    return "gather_evidence"
+
+
 def after_gather_evidence(state: IncidentState, config: HarnessConfig) -> str:
     if (route := _unhealed_error(state, config)) is not None:
         return route

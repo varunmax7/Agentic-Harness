@@ -48,6 +48,21 @@ def test_unhealed_error_always_routes_to_fail(
     assert fn(state, config) == "fail"
 
 
+# ---------------------------------------------------------------------------------- intake
+
+
+def test_after_intake_no_error_goes_to_gather_evidence(config: HarnessConfig) -> None:
+    assert routing.after_intake(_state(), config) == "gather_evidence"
+
+
+def test_after_intake_error_fails_even_with_healing_on(config: HarnessConfig) -> None:
+    assert config.healing.enabled is True
+    state = _state(
+        last_error={"node": "intake", "kind": "InvalidAlert", "reason": "x", "message": "x"}
+    )
+    assert routing.after_intake(state, config) == "fail"
+
+
 # ---------------------------------------------------------------------------- gather_evidence
 
 

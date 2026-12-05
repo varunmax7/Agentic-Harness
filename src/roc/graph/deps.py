@@ -36,7 +36,7 @@ from roc.harness.llm import LLMGateway
 from roc.harness.registry import ToolRunner, ToolSpecProtocol
 from roc.harness.telemetry import span
 from roc.knowledge.runbooks import Runbook, check_arg_constraint, load_all_runbooks
-from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
+from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, ScenarioSpec, load_scenario
 from roc.mockenv.clock import SimClock
 from roc.mockenv.registry import call_tool, get_spec
 from roc.mockenv.world import World
@@ -135,6 +135,7 @@ class HarnessDeps:
 
     run_cfg: RunConfig
     config: HarnessConfig
+    scenario: ScenarioSpec
     conn: sqlite3.Connection
     world: World
     executor: ToolExecutor
@@ -194,6 +195,7 @@ def build_deps(run_cfg: RunConfig, *, var_dir: Path | None = None) -> HarnessDep
     return HarnessDeps(
         run_cfg=run_cfg,
         config=merged.harness,
+        scenario=spec,
         conn=harness_conn,
         world=world,
         executor=executor,
