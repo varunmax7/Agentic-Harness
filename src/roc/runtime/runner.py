@@ -100,6 +100,7 @@ def make_run_config(
     prompts: str | None = None,
     seed: int = 1,
     run_set_id: str | None = None,
+    cell: str | None = None,
     repeat: int = 0,
 ) -> RunConfig:
     """Build the `RunConfig` for one run: fresh ids, and the config hash actually in effect."""
@@ -123,6 +124,7 @@ def make_run_config(
         seed=seed,
         llm_mode=llm_mode or settings.llm_mode,
         run_set_id=run_set_id,
+        cell=cell,
         repeat=repeat,
         config_hash=merged.config_hash,
         git_sha=git_sha(),
@@ -361,10 +363,17 @@ def run_scenario(
     healing: bool | None = None,
     prompts: str | None = None,
     seed: int = 1,
+    run_set_id: str | None = None,
+    cell: str | None = None,
+    repeat: int = 0,
     var_dir: Path | None = None,
     on_node: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> RunResult:
-    """Build deps for one isolated run, drive it to a terminal (or paused) state, and clean up."""
+    """Build deps for one isolated run, drive it to a terminal (or paused) state, and clean up.
+
+    `run_set_id`/`cell`/`repeat` are recorded on the `RunConfig` (and so in `runs.jsonl`,
+    P9.3) but otherwise inert here — the eval matrix is the only caller that passes them.
+    """
     run_cfg = make_run_config(
         scenario_id,
         approver=approver,
@@ -373,6 +382,9 @@ def run_scenario(
         healing=healing,
         prompts=prompts,
         seed=seed,
+        run_set_id=run_set_id,
+        cell=cell,
+        repeat=repeat,
     )
     deps = build_deps(run_cfg, var_dir=var_dir)
     try:

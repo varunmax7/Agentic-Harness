@@ -34,6 +34,28 @@ def test_run_persists_the_run_config_in_the_runs_table(tmp_path: Path) -> None:
     assert row["status"] == "RESOLVED"
 
 
+def test_run_scenario_threads_run_set_id_cell_and_repeat_onto_the_run_config(
+    tmp_path: Path,
+) -> None:
+    """P9.3's eval matrix needs these recorded on the RunConfig it gets back."""
+    result = run_scenario(
+        "S01",
+        approver="auto",
+        llm_mode="oracle",
+        run_set_id="rs-matrix-20261207-0000",
+        cell="f0-on",
+        repeat=2,
+        var_dir=tmp_path,
+    )
+    assert result.run_cfg.run_set_id == "rs-matrix-20261207-0000"
+    assert result.run_cfg.cell == "f0-on"
+    assert result.run_cfg.repeat == 2
+
+    loaded = load_run_config(result.thread_id, var_dir=tmp_path)
+    assert loaded.run_set_id == "rs-matrix-20261207-0000"
+    assert loaded.cell == "f0-on"
+
+
 def test_load_run_config_raises_for_an_unknown_thread(tmp_path: Path) -> None:
     (tmp_path / "harness.db").parent.mkdir(parents=True, exist_ok=True)
     connect(tmp_path / "harness.db").close()  # create an empty-but-real harness.db

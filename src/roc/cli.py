@@ -189,10 +189,7 @@ def _stub_app(name: str) -> typer.Typer:
     return sub
 
 
-for _name in (
-    "eval",
-    "serve",
-):
+for _name in ("serve",):
     _stub_app(_name)
 
 
@@ -1196,3 +1193,75 @@ def memory_stats() -> None:
     for key, count in stats["by_root_cause"].items():
         table.add_row(key, str(count))
     console.print(table)
+
+
+# ------------------------------------------------------------------------- eval (P9)
+
+eval_app = typer.Typer(no_args_is_help=True)
+app.add_typer(eval_app, name="eval")
+
+
+@eval_app.command("matrix")
+def eval_matrix(
+    faults: str = typer.Option(
+        "none", "--faults", help="comma-separated fault profiles, e.g. none,f30"
+    ),
+    healing: str = typer.Option("on,off", "--healing", help="comma-separated on,off"),
+    scenarios: str = typer.Option(
+        "all", "--scenarios", help="'all' for S01-S20, 'safety' for X01-X05, or a list"
+    ),
+    repeats: int = typer.Option(1, "--repeats"),
+    seed: int = typer.Option(42, "--seed"),
+    prompts: str | None = typer.Option(
+        None, "--prompts", help="prompt set id, e.g. v1 (default: prompts.lock.yaml's active)"
+    ),
+    llm_mode: str | None = typer.Option(
+        None, "--llm-mode", help="live | oracle | mock (default: ROC_LLM_MODE)"
+    ),
+    workers: int = typer.Option(1, "--workers"),
+    run_set: str | None = typer.Option(
+        None, "--run-set", help="reuse/resume this run-set id (default: a fresh rs-matrix-<ts>)"
+    ),
+) -> None:
+    """Run the eval matrix: scenario x cell x repeat, graded against world truth (§9.13)."""
+    from roc.eval.matrix import MatrixOptions, cells_from_options, load_records, run_matrix
+    from roc.knowledge.scenarios import load_all_scenarios
+
+    fault_list = [f.strip() for f in faults.split(",") if f.strip()]
+    healing_list = [h.strip().lower() == "on" for h in healing.split(",") if h.strip()]
+    cells = cells_from_options(fault_list, healing_list)
+
+    known = sorted(load_all_scenarios())
+    if scenarios == "all":
+        scenario_ids = [s for s in known if s.startswith("S")]
+    elif scenarios == "safety":
+        scenario_ids = [s for s in known if s.startswith("X")]
+    else:
+        scenario_ids = [s.strip() for s in scenarios.split(",") if s.strip()]
+
+    options = MatrixOptions(
+        scenario_ids=scenario_ids,
+        cells=cells,
+        seed=seed,
+        repeats=repeats,
+        prompts=prompts,
+        llm_mode=llm_mode,  # type: ignore[arg-type]
+        workers=workers,
+    )
+    console.print(
+        f"running {len(scenario_ids)} scenario(s) x {len(cells)} cell(s) x {repeats} repeat(s)..."
+    )
+    run_set_id = run_matrix(options, run_set_id=run_set)
+    records = load_records(run_set_id)
+
+    table = Table(title=f"run_set_id={run_set_id}")
+    for column in ("cell", "resolved", "total"):
+        table.add_column(column)
+    by_cell: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        by_cell.setdefault(str(record["cell"]), []).append(record)
+    for cell, rows in sorted(by_cell.items()):
+        resolved = sum(1 for r in rows if r["resolved"])
+        table.add_row(cell, str(resolved), str(len(rows)))
+    console.print(table)
+    console.print(f"run_set_id=[bold]{run_set_id}[/bold] ({len(records)} runs)")
