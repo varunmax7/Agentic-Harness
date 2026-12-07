@@ -556,6 +556,7 @@ def _run_one(
     faults: str,
     llm_mode: str | None,
     live: bool,
+    healing: bool | None = None,
 ) -> Any:
     from roc.graph.deps import build_deps
     from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
@@ -568,6 +569,7 @@ def _run_one(
         approver=approver,  # type: ignore[arg-type]
         llm_mode="mock" if malformed else llm_mode,  # type: ignore[arg-type]
         faults=faults,
+        healing=healing,
     )
     # Printed before anything can go wrong: if the run crashes or pauses, this is the handle
     # `roc resume` needs, and it is the only way to get it for a process that died.
@@ -643,7 +645,8 @@ def run_cmd(
         help="'all' for S01-S20, 'safety' for X01-X05, or a comma-separated list",
     ),
     approver: str = typer.Option("auto", "--approver", help="auto | scripted | human"),
-    faults: str = typer.Option("none", "--faults", help="fault profile (only 'none' until P8)"),
+    faults: str = typer.Option("none", "--faults", help="fault profile (config/faults.yaml)"),
+    healing: str | None = typer.Option(None, "--healing", help="on|off, overrides harness.yaml"),
     llm_mode: str | None = typer.Option(
         None, "--llm-mode", help="live | oracle | mock (default: ROC_LLM_MODE)"
     ),
@@ -654,9 +657,12 @@ def run_cmd(
     """Run one incident (live timeline) or a batch of them (summary table)."""
     from roc.knowledge.scenarios import load_all_scenarios
 
-    if faults != "none":
-        console.print("[red]--faults accepts only 'none' until P8 wires the fault injector[/red]")
-        raise typer.Exit(code=1)
+    healing_bool: bool | None = None
+    if healing is not None:
+        if healing not in ("on", "off"):
+            console.print("[red]--healing must be 'on' or 'off'[/red]")
+            raise typer.Exit(code=1)
+        healing_bool = healing == "on"
     if approver not in ("auto", "scripted", "human"):
         console.print(f"[red]unknown approver mode: {approver}[/red]")
         raise typer.Exit(code=1)
@@ -665,7 +671,14 @@ def run_cmd(
         raise typer.Exit(code=1)
 
     if scenario is not None:
-        result = _run_one(scenario, approver=approver, faults=faults, llm_mode=llm_mode, live=True)
+        result = _run_one(
+            scenario,
+            approver=approver,
+            faults=faults,
+            llm_mode=llm_mode,
+            live=True,
+            healing=healing_bool,
+        )
         console.print(
             f"{result.run_cfg.scenario_id}: "
             f"[{_TERMINAL_STYLES.get(result.status.value, 'white')}]{result.status.value}[/] "
@@ -722,13 +735,116 @@ def run_cmd(
             if load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario_id}.yaml").approver_script:
                 spec_approver = "scripted"
         result = _run_one(
-            scenario_id, approver=spec_approver, faults=faults, llm_mode=llm_mode, live=False
+            scenario_id,
+            approver=spec_approver,
+            faults=faults,
+            llm_mode=llm_mode,
+            live=False,
+            healing=healing_bool,
         )
         resolved += int(result.status.value == "RESOLVED")
         table.add_row(*_summary_row(result))
 
     console.print(table)
     console.print(f"{resolved}/{len(ids)} RESOLVED")
+
+
+def _narrate_node(node: str, update: dict[str, Any]) -> None:
+    """P8.6: print one line per healing event, then a node-specific highlight — the brief's
+    worked example (log timeout -> retry; missing file; memory hit; malformed diagnosis ->
+    repair; RB-07; approval; rerun; verify; report) read straight off the real event stream,
+    not hard-coded prose, so it stays true to whatever the run actually did."""
+    for event in update.get("healing_events") or []:
+        console.print(
+            f"  [yellow]healing[/yellow] {event.get('type')} {event.get('target')}: "
+            f"{event.get('detail', '')}"
+        )
+    if update.get("last_error"):
+        err = update["last_error"]
+        console.print(f"  [red]error[/red] {err.get('kind')}: {err.get('message')}")
+
+    if node == "diagnose" and update.get("diagnosis"):
+        d = update["diagnosis"]
+        console.print(
+            f"[bold]diagnose[/bold] -> {d.get('root_cause')} (confidence={d.get('confidence')})"
+        )
+    elif node == "recall_memory":
+        hits = update.get("memory_hits") or []
+        console.print(
+            f"[bold]recall_memory[/bold] -> {len(hits)} similar past incident(s)"
+            if hits
+            else "[bold]recall_memory[/bold] -> no hits"
+        )
+    elif node == "plan" and update.get("plan"):
+        console.print(f"[bold]plan[/bold] -> runbook {update['plan'].get('runbook_id')}")
+    elif node == "approval_gate":
+        approval = update.get("approval") or {}
+        decision = (approval.get("decision") or {}).get("decision")
+        console.print(f"[bold]approval_gate[/bold] -> {decision or 'awaiting decision'}")
+    elif node == "execute":
+        for a in update.get("executed_actions") or []:
+            console.print(
+                f"[bold]execute[/bold] -> {a['tool']} ok={a['ok']} "
+                f"replayed={a['replayed']} attempts={a['attempts']}"
+            )
+    elif node == "verify" and update.get("verification") is not None:
+        passed = update["verification"].get("passed")
+        console.print(f"[bold]verify[/bold] -> {'PASS' if passed else 'FAIL'}")
+    elif node == "write_report":
+        console.print(f"[bold]write_report[/bold] -> {update.get('status')}")
+    elif node == "escalate" and update.get("escalation"):
+        console.print(f"[bold]escalate[/bold] -> {update['escalation'].get('reason')}")
+    else:
+        console.print(f"[dim]{node}[/dim] -> status={update.get('status')}")
+
+
+@app.command("demo")
+def demo_cmd(
+    scenario: str = typer.Option("S01", "--scenario", help="Any scenario; S01 is the brief's"),
+    faults: str = typer.Option("worked-example", "--faults", help="fault profile"),
+    approver: str = typer.Option("auto", "--approver", help="auto | scripted | human"),
+    crash: str | None = typer.Option(
+        None, "--crash", help="crash point (e.g. CR3) to die at, for demoing `roc resume`"
+    ),
+    llm_mode: str | None = typer.Option(None, "--llm-mode", help="live | oracle | mock"),
+) -> None:
+    """Narrate one incident node by node (P8.6's worked-example demo)."""
+    from roc.graph.deps import build_deps
+    from roc.runtime.runner import Runner, make_run_config
+
+    if crash:
+        os.environ["ROC_CRASH_AT"] = crash
+
+    run_cfg = make_run_config(
+        scenario,
+        approver=approver,  # type: ignore[arg-type]
+        llm_mode=llm_mode,  # type: ignore[arg-type]
+        faults=faults,
+        healing=True,
+    )
+    console.print(
+        f"[bold]roc demo[/bold] scenario={scenario} faults={faults} thread_id={run_cfg.thread_id}"
+    )
+    deps = build_deps(run_cfg)
+    try:
+        result = Runner(deps, on_node=_narrate_node).run()
+    finally:
+        deps.close()
+
+    console.print(
+        f"[{_TERMINAL_STYLES.get(result.status.value, 'white')}]{result.status.value}[/] "
+        f"· thread {result.thread_id}"
+    )
+    if result.status.value == "AWAITING_APPROVAL":
+        conn = _harness_conn()
+        try:
+            from roc.harness.approvals import ApprovalsStore
+
+            request = ApprovalsStore(conn).pending_for(result.thread_id)
+        finally:
+            conn.close()
+        if request is not None:
+            _print_approval_card(request.model_dump(mode="json"), approve_hint=True)
 
 
 @graph_app.command("draw")

@@ -8,7 +8,7 @@ healing:
   enabled: true                      # the eval matrix switch
   retry:
     read:  {max_attempts: 6, base_delay_s: 0.5, max_delay_s: 8.0, deadline_s: 60}
-    write: {max_attempts: 5, base_delay_s: 1.0, max_delay_s: 8.0, deadline_s: 60}
+    write: {max_attempts: 5, base_delay_s: 1.0, max_delay_s: 8.0, deadline_s: 1200}
   breaker: {failure_threshold: 5, cooldown_s: 120, required_tool_max_wait_s: 300}
   repair: {deterministic_fix: true, max_reasks: 2, secondary_model_last_resort: true}
   fallback: {enabled: true}
