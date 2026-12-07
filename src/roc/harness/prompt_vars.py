@@ -6,12 +6,21 @@ executor. Importing a formatter from there dragged that bypass into the graph's 
 closure, which is the opposite of what I1 is for. They are pure formatting over real domain
 types, so they live here instead; `prompt_fixtures.py` now imports them from this module.
 
-P7's context builder (§9.9.2-§9.9.3) is where `evidence_digest` grows a token budget and a
-manifest; this is the un-budgeted version P5 uses until then.
+P7 added the budgeted versions below (`evidence_section`, `memory_hints_text`,
+`job_sheet_text`): the graph nodes use those, and the plain `evidence_digest` stays for the
+prompt-development fixtures, which have no run and no budget.
 """
+
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from roc.domain.enums import RootCause
 from roc.domain.evidence import Evidence
+from roc.domain.report import MemoryHit
+from roc.harness.context.builder import Section
+from roc.harness.context.digest import EvidenceDigest
+from roc.harness.context.prompt_context import digest_section
+from roc.harness.memory.short_term import compact
 from roc.harness.registry import ToolRegistryProtocol
 
 TAXONOMY_DESCRIPTIONS: dict[RootCause, str] = {
@@ -56,3 +65,49 @@ def read_tool_catalog(registry: ToolRegistryProtocol) -> str:
         )
         lines.append(f"{name}({args}) — {note}")
     return "\n".join(lines)
+
+
+# --------------------------------------------------------------- P7: budgeted variable text
+
+MEMORY_CAVEAT = "similar past incidents — may be wrong, evidence wins"
+
+
+def evidence_section(
+    evidence: Sequence[dict[str, Any]],
+    tool_errors: Sequence[dict[str, Any]] = (),
+    count_tokens: Callable[[str], int] | None = None,
+) -> Section:
+    """The `evidence_digest` section: one line per item plus a log digest per `fetch_logs`.
+
+    Returned as a `Section` rather than a string so the context builder shrinks it the way
+    §9.9.2 step 5 says to — dropping whole WARN/INFO groups by priority — instead of cutting
+    the text in half somewhere arbitrary.
+    """
+    digest = EvidenceDigest(evidence=list(evidence), tool_errors=list(tool_errors))
+    return digest_section("evidence_digest", digest, count_tokens)
+
+
+def memory_hints_text(hits: Sequence[dict[str, Any]]) -> str:
+    """Recalled incidents, labelled as what they are (P7.5): hints, not evidence."""
+    if not hits:
+        return "(no past incidents recalled)"
+    rendered = [MemoryHit.model_validate(h) for h in hits]
+    lines = [
+        f"{h.incident_id}: {h.root_cause.value} ({h.runbook_id or 'no runbook'}), "
+        f"distance={h.distance:.2f}, source={h.source} -- {h.summary}"
+        for h in rendered
+    ]
+    return "\n".join([f"{MEMORY_CAVEAT}:", *lines])
+
+
+def job_sheet_text(
+    entries: Sequence[dict[str, Any]],
+    max_tokens: int = 400,
+    count_tokens: Callable[[str], int] | None = None,
+) -> str:
+    """The short-term memory block: what has already happened in this run (§P7.2)."""
+    return compact(list(entries), max_tokens, count_tokens or len)
+
+
+def feedback_text(feedback: Sequence[str]) -> str:
+    return "\n".join(feedback) if feedback else "(none)"

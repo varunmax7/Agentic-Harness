@@ -129,6 +129,15 @@ class LLMGateway:
         self._mock_queues: dict[str, list[str]] = mock_responses or {}
         self._mock_indices: dict[str, int] = {}
 
+    def count_tokens(self, model: str, text: str) -> int:
+        """§9.9.3 step 4: the context builder's token counter.
+
+        A method on the gateway rather than a free function the builder imports, because I1
+        keeps every ``litellm`` import inside the gateway modules — the builder gets a
+        callable, not a dependency on the tokeniser library.
+        """
+        return count_tokens(model, text)
+
     def _next_mock_response(self, prompt_id: str) -> str:
         queue = self._mock_queues.get(prompt_id)
         if not queue:
@@ -147,6 +156,7 @@ class LLMGateway:
         oracle_json: dict[str, Any] | None = None,
         role: Literal["primary", "secondary", "local"] = "primary",
         ctx: RunCtx | None = None,
+        context_manifest: dict[str, Any] | None = None,
     ) -> StructuredResult[T]:
         rendered = render_prompt(prompt_id, version, variables, prompts_dir=self.prompts_dir)
         messages = [
@@ -165,15 +175,20 @@ class LLMGateway:
                 raise LLMError(prompt_id, version, "oracle mode requires oracle_json")
             call_kwargs["mock_response"] = canonical_json(oracle_json)
 
+        span_attrs: dict[str, Any] = {
+            "prompt.id": prompt_id,
+            "prompt.version": version,
+            "prompt.hash": rendered.prompt_hash,
+        }
+        if context_manifest is not None:
+            # §9.9.3 step 5: the manifest travels with the call it shaped. Span attributes are
+            # primitives, so it goes on as canonical JSON plus the two numbers worth querying.
+            span_attrs["roc.context.manifest"] = canonical_json(context_manifest)
+            span_attrs["roc.context.tokens"] = int(context_manifest.get("total_tokens", 0))
+            span_attrs["roc.context.budget_tokens"] = int(context_manifest.get("budget_tokens", 0))
+
         started = time.monotonic()
-        with _span(
-            "llm.call",
-            **{
-                "prompt.id": prompt_id,
-                "prompt.version": version,
-                "prompt.hash": rendered.prompt_hash,
-            },
-        ):
+        with _span("llm.call", **span_attrs):
             response = self.router.completion(model=role, messages=messages, **call_kwargs)
         latency_s = time.monotonic() - started
 
@@ -209,6 +224,7 @@ class LLMGateway:
                     "prompt_hash": rendered.prompt_hash,
                     "model_requested": role,
                     "model_served": getattr(response, "model", role),
+                    "context_manifest": context_manifest,
                 },
                 "agent",
                 ctx,
