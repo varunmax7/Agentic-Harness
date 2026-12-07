@@ -15,11 +15,11 @@ import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime
+from datetime import date
 from pathlib import Path
 from typing import Any, Protocol
 
-from roc.config import BudgetsSpec, HarnessConfig, build_config
+from roc.config import BudgetsSpec, HarnessConfig, ModelsConfig, build_config
 from roc.domain.enums import IncidentStatus
 from roc.domain.plan import PlanStep
 from roc.domain.run import RunConfig
@@ -28,11 +28,14 @@ from roc.harness import prompts as prompts_module
 from roc.harness.action_log import ActionLog
 from roc.harness.approvals import ApprovalsStore
 from roc.harness.context import RunCtx
+from roc.harness.context.prompt_context import ContextBuilder
 from roc.harness.db import connect as connect_harness_db
 from roc.harness.db import migrate as migrate_harness_db
 from roc.harness.errors import BudgetExceeded, HarnessError, RunbookViolation
 from roc.harness.executor import ToolExecutor
 from roc.harness.llm import LLMGateway
+from roc.harness.memory.long_term import LongTermMemory
+from roc.harness.memory.short_term import job_sheet_entry
 from roc.harness.registry import ToolRunner, ToolSpecProtocol
 from roc.harness.telemetry import span
 from roc.knowledge.runbooks import (
@@ -48,6 +51,8 @@ from roc.mockenv.clock import SimClock
 from roc.mockenv.registry import REGISTRY, call_tool, get_spec
 from roc.mockenv.world import World
 from roc.settings import get_settings
+
+DEFAULT_TOKENISER_MODEL = "gpt-4o-mini"
 
 
 class _MockToolRegistry:
@@ -189,10 +194,33 @@ class HarnessDeps:
     runbooks: dict[str, Runbook]
     clock: SimClock
     budget: Budget
-    memory: Any = None  # P7
-    context: Any = None  # P7
+    context: ContextBuilder | None = None
+    memory_factory: Callable[[], tuple[LongTermMemory | None, bool]] | None = None
+    owns_memory: bool = field(default=False, init=False)
+    _memory: LongTermMemory | None = field(default=None, init=False, repr=False)
+    _memory_opened: bool = field(default=False, init=False, repr=False)
+
+    @property
+    def memory(self) -> LongTermMemory | None:
+        """Long-term memory, opened on first use.
+
+        Lazily, because opening a Chroma client is the most expensive thing in `build_deps()`
+        and most runs of most nodes never touch it — a graph unit test that only exercises
+        `plan` should not pay for (or require) a vector store. `None` means memory is
+        unavailable; every caller already has to handle that (§9.9.1).
+        """
+        if not self._memory_opened:
+            self._memory, self.owns_memory = (
+                self.memory_factory() if self.memory_factory is not None else (None, False)
+            )
+            self._memory_opened = True
+        return self._memory
 
     def close(self) -> None:
+        # An eval run's collection is private to that run (§9.9.1, I10), so it dies with it;
+        # a persistent one must survive, because that is the point of long-term memory.
+        if self._memory_opened and self._memory is not None and self.owns_memory:
+            self._memory.drop()
         self.world.close()
         self.conn.close()
 
@@ -243,6 +271,12 @@ def build_deps(
         mock_responses=mock_responses,
         conn=harness_conn,
     )
+    tokeniser = _tokeniser_model(merged.models)
+    context = ContextBuilder(
+        budgets=merged.harness.context.per_prompt_budget_tokens,
+        model=tokeniser,
+        count_tokens=lambda text: llm.count_tokens(tokeniser, text),
+    )
 
     return HarnessDeps(
         run_cfg=run_cfg,
@@ -259,7 +293,66 @@ def build_deps(
         runbooks=runbooks,
         clock=world.clock,
         budget=Budget(limits=merged.harness.run.budgets),
+        context=context,
+        memory_factory=lambda: build_memory(run_cfg, merged.harness, base_var_dir, harness_conn),
     )
+
+
+def _tokeniser_model(models: ModelsConfig) -> str:
+    """Which model's tokeniser the context builder counts with.
+
+    The primary role, when `models.yaml` resolved one — the budgets are about *that* model's
+    context window. `${ROC_PRIMARY_MODEL}` is empty in oracle/mock mode and on a machine with
+    no keys; `litellm.token_counter` falls back to its default encoding for an unknown model
+    name, which is what makes offline counting stable rather than an error.
+    """
+    primary = models.roles.get("primary")
+    return primary.model if primary and primary.model else DEFAULT_TOKENISER_MODEL
+
+
+def build_memory(
+    run_cfg: RunConfig,
+    config: HarnessConfig,
+    var_dir: Path,
+    conn: sqlite3.Connection,
+) -> tuple[LongTermMemory | None, bool]:
+    """`(memory, owns_memory)` for one run (§9.9.1).
+
+    An eval run (one with a `run_set_id`) gets an `EphemeralClient` and its own
+    `incidents_<run_id>` collection, seeded from the frozen seed file and dropped when the run
+    ends — that is the "ephemeral memory" half of I10. Every other run shares the persistent
+    `var/chroma` collection so live incidents accumulate and survive a crash.
+
+    Returning `None` rather than raising is deliberate: memory is the one service whose absence
+    the graph already handles (`recall_memory` degrades, `write_report` records the miss), so a
+    machine with no ONNX model downloaded can still run the whole pipeline.
+    """
+    settings = get_settings()
+    embeddings = settings.embeddings
+    max_distance = config.memory.distance_for(embeddings)
+    isolated = config.memory.eval_isolation and run_cfg.run_set_id is not None
+    try:
+        if isolated:
+            memory = LongTermMemory.ephemeral(
+                run_cfg.run_id,
+                embeddings=embeddings,
+                top_k=config.memory.top_k,
+                max_distance=max_distance,
+                conn=conn,
+            )
+            memory.seed()
+            return memory, True
+        memory = LongTermMemory.persistent(
+            var_dir,
+            embeddings=embeddings,
+            collection=config.memory.collection,
+            top_k=config.memory.top_k,
+            max_distance=max_distance,
+            conn=conn,
+        )
+        return memory, False
+    except HarnessError:
+        return None, False
 
 
 NodeFn = Callable[[IncidentState, HarnessDeps], dict[str, Any]]
@@ -273,16 +366,6 @@ class GraphNode(Protocol):
     """
 
     def __call__(self, state: IncidentState) -> dict[str, Any]: ...
-
-
-def job_sheet_entry(name: str, out: dict[str, Any], clock: SimClock) -> dict[str, Any]:
-    return {
-        "node": name,
-        "status": out.get("status"),
-        "ok": out.get("last_error") is None,
-        "sim_ts": clock.now().isoformat(),
-        "wall_ts": datetime.now(UTC).isoformat(),
-    }
 
 
 def make_node(

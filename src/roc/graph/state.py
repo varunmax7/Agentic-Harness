@@ -113,3 +113,7 @@ class IncidentState(TypedDict, total=False):
     healing_events: Annotated[list[dict[str, Any]], operator.add]
     budget: dict[str, Any]  # llm_calls, tool_calls, tokens_in, tokens_out, cost_usd
     prompt_versions: dict[str, str]
+    # prompt id -> the §9.9.3 context manifest of the last call made with that prompt. Same
+    # last-write-wins bookkeeping shape as `prompt_versions`; §9.9.3 requires the manifest to
+    # reach the job sheet, and the job sheet is built from what a node returns.
+    context_manifests: dict[str, Any]

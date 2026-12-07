@@ -8,8 +8,11 @@ tool registry; an invalid probe is dropped with a `ToolErrorRecord` note, never 
 error: a tool in `evidence.required_tools` that cannot be called raises
 `RequiredToolUnavailable`, which `after_gather_evidence` routes to `escalate`.
 
-`recall_memory` — P7's long-term memory isn't built yet; always returns `[]` plus a
-`DEGRADED` healing event, per its own node contract ("never fatal").
+`recall_memory` — Reads: alert, evidence. Writes: memory_hits. External: one Chroma query
+against long-term memory (§9.9.1), filtered to RESOLVED incidents within `max_distance`. Per
+its node contract it is never fatal: no memory, an unreachable store or a malformed document
+all degrade to no hints plus a `DEGRADED` healing event, and the run carries on diagnosing
+from evidence — which is the order of authority the `diagnose` prompt states anyway.
 """
 
 from typing import Any
@@ -17,12 +20,15 @@ from typing import Any
 from roc.domain.alert import Alert
 from roc.domain.enums import HealingEventType
 from roc.domain.evidence import Evidence, ProbeRequest, ToolErrorRecord, TriageOutput
+from roc.domain.ids import canonical_json
 from roc.graph.deps import HarnessDeps
+from roc.graph.prompting import build_variables, counter, manifests
 from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
+from roc.harness.context.digest import EvidenceDigest
 from roc.harness.errors import HarnessError, RequiredToolUnavailable
 from roc.harness.oracle import oracle_triage
-from roc.harness.prompt_vars import TAXONOMY, evidence_digest, read_tool_catalog
+from roc.harness.prompt_vars import TAXONOMY, evidence_section, read_tool_catalog
 
 
 def _ctx(deps: HarnessDeps) -> RunCtx:
@@ -130,21 +136,33 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         else None
     )
     prompt_version = deps.run_cfg.prompt_set
+    alert_json = alert.model_dump(mode="json")
+    collected = [*state.get("evidence", []), *evidence]
+    manifest: dict[str, Any] | None = None
     try:
-        structured = deps.llm.structured(
+        # Inside the same `try` as the call it feeds: fitting the context can itself fail
+        # (`ContextOverflow`), and the whole triage step is an enhancement — it degrades to
+        # "no probes" rather than taking the node down.
+        variables, manifest = build_variables(
+            deps,
             "triage",
             prompt_version,
-            {
-                "alert": alert.model_dump(mode="json"),
-                "evidence_digest": evidence_digest(
-                    [Evidence.model_validate(e) for e in (state.get("evidence", []) + evidence)]
-                ),
+            parts={
+                "alert": canonical_json(alert_json),
+                "evidence_digest": evidence_section(collected, tool_errors, counter(deps)),
                 "read_tool_catalog": read_tool_catalog(deps.executor.registry),
                 "taxonomy": TAXONOMY,
             },
+            raw={"alert": alert_json},
+        )
+        structured = deps.llm.structured(
+            "triage",
+            prompt_version,
+            variables,
             TriageOutput,
             oracle_json=oracle_json,
             ctx=ctx,
+            context_manifest=manifest,
         )
     except HarnessError as exc:
         # Probes are an enhancement, not a requirement, so a failed triage call degrades to
@@ -202,19 +220,47 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         "healing_events": healing_events,
         "budget": budget,
         "prompt_versions": prompt_versions,
+        **manifests(state, "triage", manifest),
     }
 
 
-def recall_memory(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
-    del state  # P7's long-term memory isn't built yet; always degrades, never fatal
+def memory_query(alert: Alert, evidence: list[dict[str, Any]]) -> str:
+    """§9.9.1's query: the alert summary plus the top-3 ERROR templates from the log digest.
+
+    The errors matter more than the summary for recall — two incidents with near-identical
+    alert text ("settlement_batch FAILED") separate on their log lines, which is exactly what
+    the seed documents' `signals` field holds.
+    """
+    top_errors = EvidenceDigest(evidence=evidence).top_error_templates(3)
+    return " | ".join([alert.summary, *top_errors])
+
+
+def _degraded(deps: HarnessDeps, detail: str) -> dict[str, Any]:
     return {
         "memory_hits": [],
         "healing_events": [
             {
                 "type": HealingEventType.DEGRADED.value,
                 "target": "memory",
-                "detail": "roc.harness.memory not built yet (P7)",
+                "detail": detail,
                 "at_sim": deps.clock.now().isoformat(),
             }
         ],
     }
+
+
+def recall_memory(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
+    memory = deps.memory
+    if memory is None:
+        return _degraded(deps, "long-term memory is not available in this run")
+
+    alert = Alert.model_validate(state["alert"])
+    query = memory_query(alert, list(state.get("evidence", [])))
+    try:
+        # RESOLVED only: an escalated past incident records that nobody found a fix, which is
+        # not a hint about what to do — and `write_report` never upserts one either (P7.5).
+        hits = memory.recall(query, deps.config.memory.top_k, {"outcome": "RESOLVED"})
+    except HarnessError as exc:
+        return _degraded(deps, f"recall failed, diagnosing from evidence alone: {exc}")
+
+    return {"memory_hits": [hit.model_dump(mode="json") for hit in hits]}

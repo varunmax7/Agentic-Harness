@@ -5,9 +5,10 @@ executor (best effort — a notify failure must not stop the escalation) and aud
 Its contract says it never raises, so every external call here is guarded.
 
 `write_report` — Reads everything, writes `var/reports/<incident_id>.{md,json}`, updates the
-`incidents` row, audits `report_written`, and returns the terminal status. Every fact comes
-from the harness; only the narrative comes from the LLM, and when that call fails the node
-falls back to a deterministic narrative built from the same facts (per its "on error" column).
+`incidents` row, upserts RESOLVED incidents into long-term memory (P7.5), audits
+`report_written`, and returns the terminal status. Every fact comes from the harness; only the
+narrative comes from the LLM, and when that call fails the node falls back to a deterministic
+narrative built from the same facts (per its "on error" column).
 
 `fail` — Records `last_error` as the run's failure and audits `run_failed`.
 """
@@ -21,8 +22,8 @@ from typing import Any
 from pydantic import ValidationError
 
 from roc.domain.alert import Alert
-from roc.domain.enums import EscalationReason, IncidentStatus, RootCause
-from roc.domain.ids import new_event_id
+from roc.domain.enums import EscalationReason, HealingEventType, IncidentStatus, RootCause
+from roc.domain.ids import canonical_json, new_event_id
 from roc.domain.report import (
     EscalationPacket,
     IncidentReport,
@@ -30,11 +31,14 @@ from roc.domain.report import (
     TimelineEntry,
 )
 from roc.graph.deps import HarnessDeps
+from roc.graph.prompting import build_variables, counter, manifests
 from roc.graph.state import IncidentState
 from roc.harness import audit
 from roc.harness.context import RunCtx
+from roc.harness.context.digest import EvidenceDigest
 from roc.harness.errors import HarnessError
 from roc.harness.oracle import oracle_report
+from roc.harness.prompt_vars import job_sheet_text
 from roc.runtime.crash import crash_point
 
 # `last_error["kind"]` (an exception class name) -> the reason to escalate under.
@@ -293,15 +297,26 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         "executed_actions": list(state.get("executed_actions", [])),
         "verification": state.get("verification"),
         "escalation": escalation,
-        "job_sheet": list(state.get("job_sheet", [])),
+        # The job sheet is the one unbounded part of the facts block (one entry per node, and
+        # a verify loop runs several nodes twice), so it goes in already compacted (§P7.2)
+        # rather than letting the context builder trim the facts a report may not lose.
+        "job_sheet": job_sheet_text(list(state.get("job_sheet", [])), 600, counter(deps)),
     }
     budget = dict(state.get("budget") or {})
     prompt_versions = dict(state.get("prompt_versions") or {})
+    manifest: dict[str, Any] | None = None
     try:
+        variables, manifest = build_variables(
+            deps,
+            "report",
+            prompt_version,
+            parts={"facts": canonical_json(facts), "diagnosis": canonical_json(diagnosis)},
+            raw={"facts": facts, "diagnosis": diagnosis},
+        )
         result = deps.llm.structured(
             "report",
             prompt_version,
-            {"facts": facts, "diagnosis": diagnosis},
+            variables,
             ReportNarrative,
             oracle_json=(
                 oracle_report(deps.scenario, outcome).model_dump(mode="json")  # type: ignore[arg-type]
@@ -309,6 +324,7 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
                 else None
             ),
             ctx=ctx,
+            context_manifest=manifest,
         )
     except HarnessError:
         narrative = _fallback_narrative(alert, diagnosis, outcome, deps.scenario.title)
@@ -388,7 +404,7 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         event_id=new_event_id("report_written", report.incident_id),
     )
 
-    # Memory upsert on RESOLVED is P7's long-term memory; `deps.memory` is None until then.
+    healing_events = _remember(deps, report, alert, state)
 
     crash_point("CR5", thread_id=deps.run_cfg.thread_id, var_dir=deps.var_dir)
 
@@ -399,6 +415,43 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         ).value,
         "budget": budget,
         "prompt_versions": prompt_versions,
+        "healing_events": healing_events,
+        **manifests(state, "report", manifest),
+    }
+
+
+def _remember(
+    deps: HarnessDeps, report: IncidentReport, alert: Alert, state: IncidentState
+) -> list[dict[str, Any]]:
+    """P7.5: upsert RESOLVED incidents into long-term memory; escalations stay in SQL only.
+
+    An escalation is a record that nobody found a fix, so recalling it as a "similar past
+    incident" would be worse than recalling nothing. The upsert is keyed on `incident_id`, so
+    a `write_report` that runs twice (CR5 crashes right after this node) leaves one document.
+    Memory is best effort by contract — a finished, written report is never lost over it.
+    """
+    if report.outcome != "RESOLVED":
+        return []
+    memory = deps.memory
+    if memory is None:
+        return [_healing_event(deps, "long-term memory is not available in this run")]
+    try:
+        memory.upsert(
+            report,
+            job_id=alert.job_id,
+            signals=EvidenceDigest(evidence=list(state.get("evidence", []))).top_error_templates(3),
+        )
+    except HarnessError as exc:
+        return [_healing_event(deps, f"memory upsert failed: {exc}")]
+    return []
+
+
+def _healing_event(deps: HarnessDeps, detail: str) -> dict[str, Any]:
+    return {
+        "type": HealingEventType.DEGRADED.value,
+        "target": "memory",
+        "detail": detail,
+        "at_sim": deps.clock.now().isoformat(),
     }
 
 

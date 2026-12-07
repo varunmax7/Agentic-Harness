@@ -1,7 +1,9 @@
 """`diagnose` (implementation.md §9.7.3 node contract table).
 
-Reads: alert, evidence, memory_hints, job_sheet. Writes: diagnosis. External: the `diagnose`
-LLM call. "Repair exhausted -> escalate" (P8 isn't built; an `LLMError` here just propagates
+Reads: alert, evidence, memory_hits, job_sheet. Writes: diagnosis, context_manifests.
+External: the `diagnose` LLM call, through the §9.9.3 context builder.
+
+"Repair exhausted -> escalate" (P8 isn't built; an `LLMError` here just propagates
 as `last_error`) and "UNKNOWN or confidence < min -> escalate" are both already handled by
 `roc/graph/routing.py`'s `after_diagnose` — this node only needs to call the LLM and return
 the result; it never decides to escalate itself.
@@ -12,12 +14,19 @@ from typing import Any
 from roc.domain.alert import Alert
 from roc.domain.diagnosis import Diagnosis
 from roc.domain.evidence import Evidence
-from roc.domain.report import MemoryHit
+from roc.domain.ids import canonical_json
 from roc.graph.deps import HarnessDeps
+from roc.graph.prompting import build_variables, counter, manifests
 from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
 from roc.harness.oracle import oracle_diagnose
-from roc.harness.prompt_vars import TAXONOMY, evidence_digest
+from roc.harness.prompt_vars import (
+    TAXONOMY,
+    evidence_section,
+    feedback_text,
+    job_sheet_text,
+    memory_hints_text,
+)
 
 
 def _ctx(deps: HarnessDeps) -> RunCtx:
@@ -32,46 +41,42 @@ def _ctx(deps: HarnessDeps) -> RunCtx:
     )
 
 
-def _memory_hints_text(hits: list[dict[str, Any]]) -> str:
-    if not hits:
-        return "(no past incidents recalled)"
-    rendered = [MemoryHit.model_validate(h) for h in hits]
-    return "\n".join(
-        f"{h.incident_id}: {h.root_cause.value} ({h.runbook_id}), distance={h.distance:.2f} "
-        f"-- {h.summary}"
-        for h in rendered
-    )
-
-
-def _job_sheet_text(entries: list[dict[str, Any]]) -> str:
-    if not entries:
-        return "(no prior node activity)"
-    return "\n".join(f"{e.get('node')}: status={e.get('status')} ok={e.get('ok')}" for e in entries)
-
-
-def _feedback_text(feedback: list[str]) -> str:
-    return "\n".join(feedback) if feedback else "(none)"
-
-
 def diagnose(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     alert = Alert.model_validate(state["alert"])
+    # I5: evidence reaches this node as JSON, so validate it before anything reads it.
     evidence = [Evidence.model_validate(e) for e in state.get("evidence", [])]
-    variables = {
-        "alert": alert.model_dump(mode="json"),
-        "evidence_digest": evidence_digest(evidence),
-        "memory_hints": _memory_hints_text(state.get("memory_hits", [])),
-        "job_sheet": _job_sheet_text(state.get("job_sheet", [])),
-        "taxonomy": TAXONOMY,
-        "feedback": _feedback_text(state.get("feedback", [])),
-    }
+    evidence_json = [e.model_dump(mode="json") for e in evidence]
+    alert_json = alert.model_dump(mode="json")
+    prompt_version = deps.run_cfg.prompt_set
+    variables, manifest = build_variables(
+        deps,
+        "diagnose",
+        prompt_version,
+        parts={
+            "alert": canonical_json(alert_json),
+            "evidence_digest": evidence_section(
+                evidence_json, list(state.get("tool_errors", [])), counter(deps)
+            ),
+            "memory_hints": memory_hints_text(state.get("memory_hits", [])),
+            "job_sheet": job_sheet_text(list(state.get("job_sheet", [])), 400, counter(deps)),
+            "taxonomy": TAXONOMY,
+            "feedback": feedback_text(state.get("feedback", [])),
+        },
+        raw={"alert": alert_json},
+    )
     oracle_json = (
         oracle_diagnose(deps.scenario, evidence).model_dump(mode="json")
         if deps.run_cfg.llm_mode == "oracle"
         else None
     )
-    prompt_version = deps.run_cfg.prompt_set
     result = deps.llm.structured(
-        "diagnose", prompt_version, variables, Diagnosis, oracle_json=oracle_json, ctx=_ctx(deps)
+        "diagnose",
+        prompt_version,
+        variables,
+        Diagnosis,
+        oracle_json=oracle_json,
+        ctx=_ctx(deps),
+        context_manifest=manifest,
     )
 
     budget = dict(state.get("budget") or {})
@@ -87,4 +92,5 @@ def diagnose(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         "diagnosis": result.data.model_dump(mode="json"),
         "budget": budget,
         "prompt_versions": prompt_versions,
+        **manifests(state, "diagnose", manifest),
     }

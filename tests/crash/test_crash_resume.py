@@ -223,4 +223,12 @@ def test_cr5_crash_after_the_report_is_written(tmp_path: Path) -> None:
     reports = sorted((tmp_path / "reports").glob("*.md"))
     assert len(reports) == 1, f"one incident, one report: {reports}"
     assert len(sorted((tmp_path / "reports").glob("*.json"))) == 1
-    # P7 will add the memory document here; §9.8.6's CR5 expects one per incident.
+
+    # §9.8.6's CR5 also expects exactly one memory document for the incident (P7): the upsert
+    # is keyed on incident_id, so a `write_report` that runs twice across the crash still
+    # leaves one document behind, not two.
+    from roc.harness.memory.long_term import LongTermMemory
+
+    memory = LongTermMemory.persistent(tmp_path, embeddings="hash")
+    hits = memory.collection.get(where={"incident_id": thread_id.removeprefix("thr-")})
+    assert len(hits["ids"]) == 1, f"one incident, one memory document: {hits['ids']}"

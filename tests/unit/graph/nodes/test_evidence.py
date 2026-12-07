@@ -7,8 +7,9 @@ import pytest
 from roc.domain.ids import new_incident_id, new_run_id, new_thread_id
 from roc.domain.run import RunConfig
 from roc.graph.deps import build_deps
-from roc.graph.nodes.evidence import gather_evidence, recall_memory
+from roc.graph.nodes.evidence import gather_evidence, memory_query, recall_memory
 from roc.harness.errors import RequiredToolUnavailable, ToolResultInvalid
+from roc.harness.memory.long_term import LongTermMemory
 
 
 def _run_cfg(scenario_id: str = "S01", llm_mode: str = "oracle") -> RunConfig:
@@ -117,9 +118,58 @@ def test_gather_evidence_raises_when_a_required_tool_is_unavailable(
         gather_evidence(_initial_state(deps), deps)
 
 
-def test_recall_memory_returns_empty_and_degraded(deps: Any) -> None:
+def test_recall_memory_degrades_when_memory_is_unavailable(deps: Any) -> None:
+    deps.memory_factory = lambda: (None, False)
     out = recall_memory(_initial_state(deps), deps)
     assert out["memory_hits"] == []
     assert out["healing_events"][0]["type"] == "DEGRADED"
     assert out["healing_events"][0]["target"] == "memory"
     assert out["healing_events"][0]["at_sim"], "a healing event carries the sim time it happened at"
+
+
+def test_recall_memory_returns_no_hits_without_degrading_on_an_empty_store(deps: Any) -> None:
+    # The run's own memory is real (not seeded by `build_deps` for a non-eval run) and empty:
+    # no past incidents to recall is not a degraded condition, just an honest "nothing yet".
+    out = recall_memory(_initial_state(deps), deps)
+    assert out["memory_hits"] == []
+    assert "healing_events" not in out
+
+
+def test_recall_memory_returns_seeded_hits_for_s01(deps: Any) -> None:
+    deps.memory.seed()  # type: ignore[union-attr]
+    state = gather_evidence(_initial_state(deps), deps)  # real evidence, including log signals
+    out = recall_memory({**_initial_state(deps), **state}, deps)
+    assert out["memory_hits"], "S01's late-file alert should recall at least one seed incident"
+    assert any(hit["root_cause"] == "LATE_INPUT_FILE" for hit in out["memory_hits"])
+
+
+def test_memory_query_combines_the_alert_summary_and_the_top_error_templates(deps: Any) -> None:
+    from roc.domain.alert import Alert
+
+    alert = Alert.model_validate(deps.scenario.alert.model_dump(mode="json"))
+    evidence = gather_evidence(_initial_state(deps), deps)["evidence"]
+    query = memory_query(alert, evidence)
+    assert alert.summary in query
+
+
+def test_recall_memory_degrades_when_recall_itself_raises(deps: Any, tmp_path: Path) -> None:
+    class _BrokenMemory(LongTermMemory):
+        def recall(self, *args: Any, **kwargs: Any) -> Any:
+            from roc.harness.errors import MemoryUnavailable
+
+            raise MemoryUnavailable("simulated failure")
+
+    real = deps.memory
+    assert real is not None
+    broken = _BrokenMemory(
+        client=real.client,
+        collection=real.collection,
+        top_k=real.top_k,
+        max_distance=real.max_distance,
+        conn=real.conn,
+    )
+    deps.memory_factory = lambda: (broken, False)
+    deps._memory_opened = False
+    out = recall_memory(_initial_state(deps), deps)
+    assert out["memory_hits"] == []
+    assert out["healing_events"][0]["type"] == "DEGRADED"

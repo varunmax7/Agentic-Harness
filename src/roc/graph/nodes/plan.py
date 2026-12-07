@@ -18,14 +18,15 @@ from typing import Any
 from roc.domain.alert import Alert
 from roc.domain.diagnosis import Diagnosis
 from roc.domain.evidence import Evidence
-from roc.domain.ids import new_plan_id
+from roc.domain.ids import canonical_json, new_plan_id
 from roc.domain.plan import PlanLLMOutput, PlanStep, RemediationPlan
 from roc.graph.deps import HarnessDeps
+from roc.graph.prompting import build_variables, counter, manifests
 from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError, NoRunbookMatch
 from roc.harness.oracle import OracleError, oracle_plan
-from roc.harness.prompt_vars import evidence_digest
+from roc.harness.prompt_vars import evidence_section, feedback_text
 from roc.knowledge.runbooks import Runbook, RunbookError, align_steps, match_plan
 
 CANDIDATE_NEAREST = 2
@@ -113,7 +114,10 @@ def _enrich_steps(
 def plan(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     alert = Alert.model_validate(state["alert"])
     diagnosis = Diagnosis.model_validate(state["diagnosis"])
-    evidence = [Evidence.model_validate(e) for e in state.get("evidence", [])]
+    # I5: evidence reaches this node as JSON, so validate it before anything reads it.
+    evidence = [
+        Evidence.model_validate(e).model_dump(mode="json") for e in state.get("evidence", [])
+    ]
     attempt = state.get("plan_attempt", 0) + 1
 
     candidates = candidate_runbooks(deps.runbooks, diagnosis, alert)
@@ -138,19 +142,31 @@ def plan(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         raise NoRunbookMatch(str(exc)) from exc
 
     prompt_version = deps.run_cfg.prompt_set
+    alert_json = alert.model_dump(mode="json")
+    diagnosis_json = diagnosis.model_dump(mode="json")
+    variables, manifest = build_variables(
+        deps,
+        "plan",
+        prompt_version,
+        parts={
+            "alert": canonical_json(alert_json),
+            "diagnosis": canonical_json(diagnosis_json),
+            "candidate_runbooks": _candidates_text(candidates),
+            "evidence_digest": evidence_section(
+                evidence, list(state.get("tool_errors", [])), counter(deps)
+            ),
+            "feedback": feedback_text(state.get("feedback", [])),
+        },
+        raw={"alert": alert_json, "diagnosis": diagnosis_json},
+    )
     result = deps.llm.structured(
         "plan",
         prompt_version,
-        {
-            "alert": alert.model_dump(mode="json"),
-            "diagnosis": diagnosis.model_dump(mode="json"),
-            "candidate_runbooks": _candidates_text(candidates),
-            "evidence_digest": evidence_digest(evidence),
-            "feedback": "\n".join(state.get("feedback", [])) or "(none)",
-        },
+        variables,
         PlanLLMOutput,
         oracle_json=oracle_json,
         ctx=_ctx(deps, state),
+        context_manifest=manifest,
     )
 
     runbook = deps.runbooks.get(result.data.runbook_id)
@@ -177,6 +193,7 @@ def plan(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         "plan_attempt": attempt,
         "budget": budget,
         "prompt_versions": prompt_versions,
+        **manifests(state, "plan", manifest),
     }
 
 
