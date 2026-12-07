@@ -119,3 +119,28 @@ class ConditionNotObservable(HarnessError):
     def __init__(self, condition_type: str, detail: str) -> None:
         super().__init__(f"condition {condition_type!r} not observable: {detail}")
         self.condition_type = condition_type
+
+
+class MemoryUnavailable(HarnessError):
+    """Long-term memory could not be read or written (§9.9.1).
+
+    Never fatal by itself: `recall_memory`'s node contract is to degrade to no hints, and
+    `write_report` records the failed upsert rather than losing a finished report over it.
+    """
+
+    def __init__(self, detail: str) -> None:
+        super().__init__(f"memory unavailable: {detail}")
+
+
+class ContextOverflow(HarnessError):
+    """Must-keep context sections alone exceed the prompt's token budget (§9.9.3 step 3)."""
+
+    def __init__(self, prompt_id: str, tokens: int, budget: int, sections: list[str]) -> None:
+        super().__init__(
+            f"{prompt_id}: must-keep sections need {tokens} tokens, budget is {budget} "
+            f"({', '.join(sections)})"
+        )
+        self.prompt_id = prompt_id
+        self.tokens = tokens
+        self.budget = budget
+        self.sections = sections

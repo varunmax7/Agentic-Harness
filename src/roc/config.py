@@ -123,7 +123,18 @@ class MemorySpec(BaseModel):
     collection: str
     top_k: int
     max_distance: float
+    max_distance_hash: float
     eval_isolation: bool
+
+    def distance_for(self, embeddings: str) -> float:
+        """The recall cut-off for the embedding actually in use (§9.9.1).
+
+        One threshold cannot serve both: the hashing embedding ranks the same documents in
+        (almost) the same order, but its cosine distances are not on the same scale as a
+        trained encoder's, so a single number would either drop every hash-mode hit or wave
+        every ONNX-mode one through.
+        """
+        return self.max_distance_hash if embeddings == "hash" else self.max_distance
 
 
 class ObservabilitySpec(BaseModel):

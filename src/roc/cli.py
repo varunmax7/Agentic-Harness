@@ -95,10 +95,27 @@ def doctor(
     console.print(table)
 
     if warm_cache:
-        console.print("[yellow]--warm-cache is a no-op until P7 (Chroma/ONNX wiring).[/yellow]")
+        _warm_embedding_cache()
 
     if any_fail:
         raise typer.Exit(code=1)
+
+
+def _warm_embedding_cache() -> None:
+    """Download Chroma's ONNX all-MiniLM-L6-v2 once, so no later run blocks on it (§9.9.1).
+
+    This is the one place in the project that deliberately reaches the network, and it is
+    explicit (`--warm-cache`) precisely because nothing else may.
+    """
+    console.print("warming the Chroma ONNX embedding cache (first run downloads ~80 MB)…")
+    try:
+        from chromadb.utils import embedding_functions
+
+        vectors = embedding_functions.ONNXMiniLM_L6_V2()(["warm the cache"])
+    except Exception as exc:  # noqa: BLE001 - a doctor check reports, it does not raise
+        console.print(f"[red]FAIL[/red] could not warm the embedding cache: {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(f"[green]PASS[/green] ONNX embeddings ready ({len(vectors[0])} dims)")
 
 
 config_app = typer.Typer(no_args_is_help=True)
@@ -173,7 +190,6 @@ def _stub_app(name: str) -> typer.Typer:
 
 
 for _name in (
-    "memory",
     "eval",
     "serve",
 ):
@@ -1073,3 +1089,110 @@ def unhalt_cmd() -> None:
     finally:
         conn.close()
     console.print("writes re-enabled" if existed else "no HALT file was set")
+
+
+# ------------------------------------------------------------------------- memory (P7.1)
+
+memory_app = typer.Typer(no_args_is_help=True, help="Inspect and seed long-term incident memory.")
+app.add_typer(memory_app, name="memory")
+
+
+def _open_memory() -> Any:
+    """The persistent store (`var/chroma`) — the one the CLI, the console and runs share."""
+    from roc.config import build_config
+    from roc.harness.memory.long_term import LongTermMemory
+
+    settings = get_settings()
+    config = build_config().harness
+    return LongTermMemory.persistent(
+        settings.var_dir,
+        embeddings=settings.embeddings,
+        collection=config.memory.collection,
+        top_k=config.memory.top_k,
+        max_distance=config.memory.distance_for(settings.embeddings),
+    )
+
+
+@memory_app.command("seed")
+def memory_seed(
+    path: str | None = typer.Option(
+        None, "--path", help="Seed file (default: data/memory_seed/past_incidents.jsonl)"
+    ),
+) -> None:
+    """Import the frozen seed incidents. Idempotent — ids are incident ids."""
+    from roc.harness.errors import HarnessError
+    from roc.harness.memory.long_term import DEFAULT_SEED_PATH
+
+    memory = _open_memory()
+    try:
+        count = memory.seed(Path(path) if path else DEFAULT_SEED_PATH)
+    except HarnessError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"seeded {count} incidents into {memory.collection.name} "
+        f"({memory.count()} documents, embeddings={get_settings().embeddings})"
+    )
+
+
+@memory_app.command("search")
+def memory_search(
+    query: str,
+    k: int = typer.Option(3, "-k", "--top-k", help="How many hits to return"),
+    outcome: str = typer.Option(
+        "RESOLVED", "--outcome", help="Metadata filter; 'any' to search every incident"
+    ),
+) -> None:
+    """Recall past incidents for a free-text query — what `recall_memory` does in a run."""
+    from roc.harness.errors import HarnessError
+
+    memory = _open_memory()
+    where = None if outcome.lower() == "any" else {"outcome": outcome}
+    try:
+        hits = memory.recall(query, k, where)
+    except HarnessError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    table = Table(title=f"memory search (k={k}, max_distance={memory.max_distance})")
+    for column in ("distance", "incident", "root cause", "runbook", "source"):
+        table.add_column(column)
+    for hit in hits:
+        table.add_row(
+            f"{hit.distance:.3f}",
+            hit.incident_id,
+            hit.root_cause.value,
+            hit.runbook_id or "-",
+            hit.source,
+        )
+    console.print(table)
+    for hit in hits:
+        console.print(f"[bold]{hit.incident_id}[/bold]: {hit.summary}")
+    if not hits:
+        console.print(
+            f"(no hits within max_distance={memory.max_distance}; "
+            f"{memory.count()} documents in {memory.collection.name})"
+        )
+
+
+@memory_app.command("stats")
+def memory_stats() -> None:
+    """How many incidents memory holds, by source and by root cause."""
+    from roc.harness.errors import HarnessError
+
+    try:
+        stats = _open_memory().stats()
+    except HarnessError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    console.print(f"collection: [bold]{stats['collection']}[/bold]")
+    console.print(f"documents:  {stats['documents']}")
+    table = Table(title="by source / root cause")
+    table.add_column("key")
+    table.add_column("count")
+    for key, count in stats["by_source"].items():
+        table.add_row(f"source={key}", str(count))
+    for key, count in stats["by_root_cause"].items():
+        table.add_row(key, str(count))
+    console.print(table)
