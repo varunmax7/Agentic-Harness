@@ -10,13 +10,18 @@ from roc.harness.oracle import oracle_diagnose, oracle_plan, oracle_report, orac
 from roc.harness.prompt_fixtures import build_base_evidence
 from roc.knowledge.scenarios import load_all_scenarios
 
+DEV_SCENARIOS_DIR = Path("data/dev_scenarios")
 ALL_SCENARIOS = load_all_scenarios()
 S_SCENARIO_IDS = sorted(sid for sid in ALL_SCENARIOS if sid.startswith("S"))
+DEV_SCENARIOS = load_all_scenarios(DEV_SCENARIOS_DIR)
+DEV_SCENARIO_IDS = sorted(DEV_SCENARIOS)
 
 
-@pytest.mark.parametrize("scenario_id", S_SCENARIO_IDS)
-def test_oracle_outputs_validate_for_every_s_scenario(scenario_id: str, tmp_path: Path) -> None:
-    spec = ALL_SCENARIOS[scenario_id]
+@pytest.mark.parametrize("scenario_id", [*S_SCENARIO_IDS, *DEV_SCENARIO_IDS])
+def test_oracle_outputs_validate_for_every_s_and_dev_scenario(
+    scenario_id: str, tmp_path: Path
+) -> None:
+    spec = ALL_SCENARIOS.get(scenario_id) or DEV_SCENARIOS[scenario_id]
     evidence = build_base_evidence(spec, tmp_path / scenario_id)
 
     triage = oracle_triage(spec)

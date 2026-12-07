@@ -1,8 +1,8 @@
 from typing import Any
 
 import pytest
-from conftest import evidence_entry  # type: ignore[import-not-found]
 
+from conftest import evidence_entry  # type: ignore[import-not-found]
 from roc.domain.alert import Alert
 from roc.domain.diagnosis import Affected, Diagnosis
 from roc.domain.enums import RootCause

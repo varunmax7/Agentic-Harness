@@ -2,8 +2,8 @@ import json
 from typing import Any
 
 import pytest
-from conftest import diagnosed_state, record_decision_for  # type: ignore[import-not-found]
 
+from conftest import diagnosed_state, record_decision_for  # type: ignore[import-not-found]
 from roc.domain.enums import EscalationReason, RootCause
 from roc.graph.deps import HarnessDeps
 from roc.graph.nodes.approval import approval_gate

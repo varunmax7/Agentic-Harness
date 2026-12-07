@@ -1,7 +1,6 @@
 from typing import Any
 
 from conftest import diagnosed_state, record_decision_for  # type: ignore[import-not-found]
-
 from roc.graph.deps import HarnessDeps
 from roc.graph.nodes.approval import approval_gate
 from roc.graph.nodes.plan import plan

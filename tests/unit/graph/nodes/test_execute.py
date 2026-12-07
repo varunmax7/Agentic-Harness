@@ -2,13 +2,13 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+
 from conftest import (  # type: ignore[import-not-found]
     diagnosed_state,
     evidence_entry,
     record_decision_for,
     run_cfg_for,
 )
-
 from roc.domain.plan import PlanStep
 from roc.graph.deps import HarnessDeps
 from roc.graph.nodes.approval import approval_gate
