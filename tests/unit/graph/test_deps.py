@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
@@ -107,10 +107,20 @@ def test_budget_tolerates_missing_budget_key() -> None:
 # -------------------------------------------------------------------------------- node wrapper
 
 
+class _NoHealingEvents:
+    """Stands in for `ToolExecutor`/`LLMGateway` -- just enough for the P8 drain in
+    `make_node`'s wrapper to have something to call."""
+
+    def drain_healing_events(self) -> list[dict[str, Any]]:
+        return []
+
+
 @dataclass
 class _FakeDeps:
     budget: Budget
     clock: Any
+    executor: Any = field(default_factory=_NoHealingEvents)
+    llm: Any = field(default_factory=_NoHealingEvents)
 
 
 class _FakeClock:

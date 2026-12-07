@@ -107,10 +107,10 @@ def test_gather_evidence_raises_when_a_required_tool_is_unavailable(
 ) -> None:
     original_call_read = deps.executor.call_read
 
-    def failing_call_read(tool: str, args: dict[str, Any], ctx: Any) -> Any:
+    def failing_call_read(tool: str, args: dict[str, Any], ctx: Any, **kwargs: Any) -> Any:
         if tool == "get_job_status":
             raise ToolResultInvalid(tool, "simulated failure for this test")
-        return original_call_read(tool, args, ctx)
+        return original_call_read(tool, args, ctx, **kwargs)
 
     monkeypatch.setattr(deps.executor, "call_read", failing_call_read)
     with pytest.raises(RequiredToolUnavailable):

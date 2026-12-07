@@ -20,7 +20,7 @@ from roc.domain.evidence import Evidence, ProbeRequest, ToolErrorRecord, TriageO
 from roc.graph.deps import HarnessDeps
 from roc.graph.state import IncidentState
 from roc.harness.context import RunCtx
-from roc.harness.errors import HarnessError, RequiredToolUnavailable
+from roc.harness.errors import CircuitOpen, HarnessError, RequiredToolUnavailable
 from roc.harness.oracle import oracle_triage
 from roc.harness.prompt_vars import TAXONOMY, evidence_digest, read_tool_catalog
 
@@ -78,11 +78,21 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     dependency_result: dict[str, Any] | None = None
     for tool in deps.config.evidence.base_sweep:
         args = _base_sweep_args(tool, alert)
+        required = tool in required_tools
         try:
-            result = deps.executor.call_read(tool, args, ctx)
+            result = deps.executor.call_read(tool, args, ctx, required=required)
         except HarnessError as exc:
-            if tool in required_tools:
+            if required:
                 raise RequiredToolUnavailable(tool, str(exc)) from exc
+            if isinstance(exc, CircuitOpen):
+                healing_events.append(
+                    {
+                        "type": HealingEventType.DEGRADED.value,
+                        "target": f"tool:{tool}",
+                        "detail": "unavailable (breaker open)",
+                        "at_sim": deps.clock.now().isoformat(),
+                    }
+                )
             tool_errors.append(
                 ToolErrorRecord(
                     tool=tool,
@@ -166,7 +176,7 @@ def gather_evidence(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     if structured is not None:
         hypotheses = [rc.value for rc in structured.data.hypotheses]
         probes = structured.data.probes[: deps.config.evidence.max_probes]
-        budget["llm_calls"] = budget.get("llm_calls", 0) + 1
+        budget["llm_calls"] = budget.get("llm_calls", 0) + structured.attempts
         budget["tokens_in"] = budget.get("tokens_in", 0) + structured.tokens_in
         budget["tokens_out"] = budget.get("tokens_out", 0) + structured.tokens_out
         budget["cost_usd"] = budget.get("cost_usd", 0.0) + structured.cost_usd
