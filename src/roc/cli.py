@@ -4,7 +4,7 @@ import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import typer
@@ -1265,3 +1265,51 @@ def eval_matrix(
         table.add_row(cell, str(resolved), str(len(rows)))
     console.print(table)
     console.print(f"run_set_id=[bold]{run_set_id}[/bold] ({len(records)} runs)")
+
+
+@eval_app.command("report")
+def eval_report(
+    run_set: str = typer.Option(..., "--run-set", help="matrix run-set id, or 'latest'"),
+    prompts_run_set: str | None = typer.Option(
+        None, "--prompts-run-set", help="prompts run-set id for the §9.13.5 #8 A/B section"
+    ),
+    ablation_run_set: str | None = typer.Option(
+        None, "--ablation-run-set", help="ablation run-set id for the §9.13.5 #9 section"
+    ),
+    out: str = typer.Option(
+        "docs/evaluation_report.md", "--out", help="where to write the markdown report"
+    ),
+    oracle: bool = typer.Option(
+        False, "--oracle", help="let --run-set latest resolve to an oracle-mode run set"
+    ),
+) -> None:
+    """Generate docs/evaluation_report.md from a matrix run set (§9.13.5)."""
+    from roc.eval.report import ReportInputs, generate_report
+
+    run_set_id = _resolve_run_set(run_set, kind="matrix", oracle=oracle)
+    path = generate_report(
+        ReportInputs(
+            matrix_run_set_id=run_set_id,
+            prompts_run_set_id=prompts_run_set,
+            ablation_run_set_id=ablation_run_set,
+            out_path=Path(out),
+        )
+    )
+    console.print(f"wrote {path}")
+
+
+def _resolve_run_set(run_set: str, *, kind: str, oracle: bool = False) -> str:
+    """`--run-set latest` resolves to the newest run set of the given kind under
+    `var/eval/` (§9.13.3), skipping oracle-mode run sets unless `oracle=True` — any other
+    value is returned as-is."""
+    if run_set != "latest":
+        return run_set
+    from roc.eval.matrix import RunSetKind, latest_run_set
+
+    resolved = latest_run_set(cast(RunSetKind, kind), include_oracle=oracle)
+    if resolved is None:
+        console.print(
+            f"[red]no {kind} run sets found under {get_settings().var_dir / 'eval'}[/red]"
+        )
+        raise typer.Exit(code=1)
+    return resolved

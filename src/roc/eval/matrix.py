@@ -321,7 +321,58 @@ def run_matrix(
             for record in pool.map(run_one, jobs):
                 _append_record(path, record)
 
+    write_summary(run_set_id, options, var_dir=var_dir)
     return run_set_id
+
+
+def write_summary(run_set_id: str, options: MatrixOptions, *, var_dir: Path | None = None) -> Path:
+    """`summary.json`: the run set's kind and effective `llm_mode`, so `--run-set latest`
+    (§9.13.3) can find the newest run set of the kind it needs and skip oracle run sets by
+    default without re-reading every row of every `runs.jsonl`."""
+    records = load_records(run_set_id, var_dir)
+    path = run_set_dir(run_set_id, var_dir) / "summary.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "run_set_id": run_set_id,
+                "kind": options.kind,
+                "llm_mode": options.llm_mode or get_settings().llm_mode,
+                "created_at": datetime.now(UTC).isoformat(),
+                "n_runs": len(records),
+                "n_resolved": sum(1 for r in records if r.get("resolved")),
+            },
+            indent=2,
+        )
+    )
+    return path
+
+
+def read_summary(run_set_id: str, var_dir: Path | None = None) -> dict[str, Any] | None:
+    path = run_set_dir(run_set_id, var_dir) / "summary.json"
+    if not path.exists():
+        return None
+    return dict(json.loads(path.read_text(encoding="utf-8")))
+
+
+def latest_run_set(
+    kind: RunSetKind, *, include_oracle: bool = False, var_dir: Path | None = None
+) -> str | None:
+    """The newest `summary.json`-bearing run set of `kind` (§9.13.3's `--run-set latest`),
+    skipping oracle-mode run sets unless `include_oracle` is set."""
+    base = var_dir or get_settings().var_dir
+    eval_dir = base / "eval"
+    if not eval_dir.exists():
+        return None
+    candidates = []
+    for p in sorted(eval_dir.glob(f"rs-{kind}-*"), reverse=True):
+        summary = read_summary(p.name, var_dir)
+        if summary is None or summary.get("kind") != kind:
+            continue
+        if summary.get("llm_mode") == "oracle" and not include_oracle:
+            continue
+        candidates.append(p.name)
+    return candidates[0] if candidates else None
 
 
 def load_records(run_set_id: str, var_dir: Path | None = None) -> list[dict[str, Any]]:
