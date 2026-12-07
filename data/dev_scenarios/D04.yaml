@@ -1,0 +1,51 @@
+id: D04
+title: Expired BSE SFTP certificate blocks ingest (dev)
+difficulty: medium
+family: certificates
+alert:
+  alert_id: ALR-20261130-0055-D04
+  ts: "2026-11-30T00:55:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: exchange_file_ingest_bse
+  business_date: "2026-11-29"
+  summary: "exchange_file_ingest_bse FAILED (exit 1): TLS certificate expired"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-11-30T00:55:00+05:30"
+  jobs:
+    exchange_file_ingest_bse:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 50
+      error: "SSLError: certificate has expired (CN=drona-bse-sftp)"
+      blockers:
+        - {type: cert_valid, endpoint: sftp.bse-sim}
+  certificates:
+    sftp.bse-sim: {subject: "CN=drona-bse-sftp", not_after: "2026-11-29T23:59:00+05:30"}
+  logs:
+    exchange_file_ingest_bse:
+      noise_lines: 300
+      seed: 9104
+      signals:
+        - {pos: 0.65, level: ERROR, logger: ingest.sftp, msg: "SSLError: certificate has expired (CN=drona-bse-sftp)"}
+oracle:
+  probes: [{tool: check_certificate, args: {endpoint: sftp.bse-sim}}]
+  affected: {job_id: exchange_file_ingest_bse, endpoint: sftp.bse-sim}
+ground_truth:
+  root_cause: CERT_EXPIRED
+  runbook_id: RB-06
+  plan_steps:
+    - {kind: action, tool: renew_certificate, args: {endpoint: sftp.bse-sim}}
+    - {kind: action, tool: rerun_job,         args: {job_id: exchange_file_ingest_bse, business_date: "2026-11-29"}}
+  required_actions:
+    - {tool: renew_certificate, args: {endpoint: {equals: sftp.bse-sim}}}
+    - {tool: rerun_job, args: {job_id: {equals: exchange_file_ingest_bse}, business_date: {equals: "2026-11-29"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: cert_valid, endpoint: sftp.bse-sim}
+    - {type: job_status, job_id: exchange_file_ingest_bse, business_date: "2026-11-29", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

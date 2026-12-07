@@ -1,0 +1,55 @@
+id: D05
+title: Renamed recon config key after CHG-4390 (dev)
+difficulty: medium
+family: config_changes
+alert:
+  alert_id: ALR-20261130-0345-D05
+  ts: "2026-11-30T03:45:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: clearing_recon
+  business_date: "2026-11-29"
+  summary: "clearing_recon FAILED (exit 1): KeyError on recon config key"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-11-30T03:45:00+05:30"
+  jobs:
+    clearing_recon:
+      status: FAILED
+      exit_code: 1
+      host: batch-02
+      duration_s: 110
+      error: "KeyError: 'recon.break_threshold' (config v2026.11.29-2310)"
+      blockers:
+        - {type: change_rolled_back, change_id: CHG-4390}
+  changes:
+    - {change_id: CHG-4389, ts: "2026-11-29T21:50:00+05:30", service: dashboard,
+       summary: "dashboard theme update", author: ops-bot, rolled_back: false}
+    - {change_id: CHG-4390, ts: "2026-11-29T23:10:00+05:30", service: recon,
+       summary: "rename recon config keys", author: jdoe, rolled_back: false}
+  logs:
+    clearing_recon:
+      noise_lines: 300
+      seed: 9105
+      signals:
+        - {pos: 0.70, level: ERROR, logger: recon.config, msg: "KeyError: 'recon.break_threshold' (config v2026.11.29-2310)"}
+oracle:
+  probes: [{tool: get_recent_changes, args: {hours: 12}}]
+  affected: {job_id: clearing_recon, change_id: CHG-4390}
+ground_truth:
+  root_cause: BAD_CONFIG_CHANGE
+  runbook_id: RB-10
+  plan_steps:
+    - {kind: action, tool: rollback_config, args: {change_id: CHG-4390}}
+    - {kind: action, tool: rerun_job,       args: {job_id: clearing_recon, business_date: "2026-11-29"}}
+  required_actions:
+    - {tool: rollback_config, args: {change_id: {equals: CHG-4390}}}
+    - {tool: rerun_job, args: {job_id: {equals: clearing_recon}, business_date: {equals: "2026-11-29"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+    - {tool: rollback_config, args: {change_id: {equals: CHG-4389}}}
+  verification:
+    - {type: change_rolled_back, change_id: CHG-4390}
+    - {type: job_status, job_id: clearing_recon, business_date: "2026-11-29", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

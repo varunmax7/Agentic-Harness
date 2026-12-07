@@ -1,0 +1,51 @@
+id: D01
+title: Late MCX trades file blocks ingest (dev)
+difficulty: easy
+family: input_files
+alert:
+  alert_id: ALR-20261130-0140-D01
+  ts: "2026-11-30T01:40:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: exchange_file_ingest_mcx
+  business_date: "2026-11-29"
+  summary: "exchange_file_ingest_mcx FAILED (exit 2); trades file missing"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-11-30T01:40:00+05:30"
+  jobs:
+    exchange_file_ingest_mcx:
+      status: FAILED
+      exit_code: 2
+      host: batch-01
+      duration_s: 60
+      error: "FileNotFoundError: landing/mcx/trades_20261129.csv"
+      blockers:
+        - {type: file_present, source: mcx, file_type: trades, business_date: "2026-11-29"}
+  files:
+    - {source: mcx, file_type: trades, business_date: "2026-11-29",
+       expected_by: "01:00", arrives_at: "01:45", size_bytes: 905512, expected_size: 905512, checksum_ok: true}
+  logs:
+    exchange_file_ingest_mcx:
+      noise_lines: 300
+      seed: 9101
+      signals:
+        - {pos: 0.60, level: ERROR, logger: ingest.loader, msg: "FileNotFoundError: landing/mcx/trades_20261129.csv"}
+        - {pos: 0.62, level: ERROR, logger: ingest.main, msg: "Aborting ingest run: no trades file for 2026-11-29"}
+oracle:
+  probes: [{tool: check_file_arrival, args: {source: mcx, file_type: trades, business_date: "2026-11-29"}}]
+  affected: {job_id: exchange_file_ingest_mcx, source: mcx, file_type: trades}
+ground_truth:
+  root_cause: LATE_INPUT_FILE
+  runbook_id: RB-07
+  plan_steps:
+    - {kind: check,  tool: check_file_arrival, args: {source: mcx, file_type: trades, business_date: "2026-11-29"}}
+    - {kind: action, tool: rerun_job,          args: {job_id: exchange_file_ingest_mcx, business_date: "2026-11-29"}}
+  required_actions:
+    - {tool: rerun_job, args: {job_id: {equals: exchange_file_ingest_mcx}, business_date: {equals: "2026-11-29"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: job_status, job_id: exchange_file_ingest_mcx, business_date: "2026-11-29", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}

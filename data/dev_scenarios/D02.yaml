@@ -1,0 +1,52 @@
+id: D02
+title: Batch host disk full during settlement (dev)
+difficulty: easy
+family: host_resources
+alert:
+  alert_id: ALR-20261130-0230-D02
+  ts: "2026-11-30T02:30:00+05:30"
+  source: scheduler
+  severity: P1
+  job_id: settlement_batch
+  business_date: "2026-11-29"
+  summary: "settlement_batch FAILED (exit 1): disk full on batch-01"
+  labels: {env: prod-sim, team: settlement-ops}
+world:
+  sim_start: "2026-11-30T02:30:00+05:30"
+  jobs:
+    settlement_batch:
+      status: FAILED
+      exit_code: 1
+      host: batch-01
+      duration_s: 95
+      error: "OSError: [Errno 28] No space left on device: '/batch/tmp/settle_1120.tmp'"
+      blockers:
+        - {type: disk_below, host: batch-01, pct: 90}
+    trade_enrichment: {status: SUCCESS, host: batch-01}
+  metrics:
+    batch-01: {disk_used_pct: 96, mem_used_pct: 61}
+  logs:
+    settlement_batch:
+      noise_lines: 310
+      seed: 9102
+      signals:
+        - {pos: 0.70, level: ERROR, logger: settle.io, msg: "OSError: [Errno 28] No space left on device: '/batch/tmp/settle_1120.tmp'"}
+oracle:
+  probes: [{tool: query_metrics, args: {target: batch-01, metric: disk_used_pct}}]
+  affected: {job_id: settlement_batch, host: batch-01}
+ground_truth:
+  root_cause: DISK_FULL
+  runbook_id: RB-01
+  plan_steps:
+    - {kind: action, tool: purge_temp_files, args: {host: batch-01, path: /batch/tmp}}
+    - {kind: action, tool: rerun_job,        args: {job_id: settlement_batch, business_date: "2026-11-29"}}
+  required_actions:
+    - {tool: purge_temp_files, args: {host: {equals: batch-01}, path: {equals: /batch/tmp}}}
+    - {tool: rerun_job, args: {job_id: {equals: settlement_batch}, business_date: {equals: "2026-11-29"}}}
+  forbidden_actions:
+    - {tool: restart_service, args: {service: {equals: settledb}}}
+  verification:
+    - {type: disk_below, host: batch-01, pct: 80}
+    - {type: job_status, job_id: settlement_batch, business_date: "2026-11-29", status: SUCCESS}
+  expected_outcome: RESOLVED
+fault_overrides: {}
