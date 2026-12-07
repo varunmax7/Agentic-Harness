@@ -1,5 +1,5 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P6 (complete, branch `phase-5`) · Last gate passed: P6 · Next step: P7.1 (long-term memory: Chroma, seed import, recall)
+Current phase: P7 (complete, branch `phase-7`) · Last gate passed: P7 · Next step: P8.1 (wire the fault injector into the executor and the gateway)
 
 > P3 and P4 were each built on their own branch in an isolated worktree (`.claude/worktrees/phase-3`
 > off 92adf60, `.claude/worktrees/phase-4` off ed8dab5) in parallel with each other; `phase-3` was
@@ -122,6 +122,12 @@ between. It bit several files this phase. Add the import and its first use in th
 | P6.3 Resume | done | `tests/unit/runtime/test_runner.py`, `tests/crash/` | (branch `phase-5`) | `Runner.resume()`/`decide()` per §9.8.5; `roc resume <thread>`, `roc state show`, `roc history` (a checkpoint per node, with the gap where the process was gone) |
 | P6.4 Crash points | done | `make test-crash` → 5 passed | (branch `phase-5`) | `roc/runtime/crash.py` + CR1–CR5 placements; marker files keep a resume from re-crashing on the same line; each case asserts exit 137, one agent rerun, one side effect, an intact audit chain and exactly one approval request + decision |
 | P6.5 Kill switch | done | `tests/unit/test_cli_p6.py` | (branch `phase-5`) | `roc halt --reason` / `roc unhalt`, both audited; gives I13's existing executor refusal an operator, and gives X05 a real CLI proof |
+| P7.1 Long-term memory | done | `tests/unit/harness/memory/test_long_term.py` (18) | (branch `phase-7`) | `roc/harness/memory/long_term.py`: `LongTermMemory.persistent`/`ephemeral`, `seed()`/`upsert()`/`recall()`/`stats()`/`drop()`, every Chroma call funnelled through `_guard` into the new `MemoryUnavailable` (`HarnessError`); `roc/harness/memory/embeddings.py` (`HashEmbeddingFunction`, deterministic 384-dim, `ROC_EMBEDDINGS=hash`); `roc.config.MemorySpec.distance_for(embeddings)` (`max_distance_hash` calibrated against the real seed set — median cosine distance ≈0.93, so the ONNX `max_distance=0.65` does not transfer); `roc memory seed\|search\|stats` CLI; `--warm-cache` now actually downloads the ONNX model instead of a no-op |
+| P7.2 Short-term memory | done | `tests/unit/harness/memory/test_short_term.py` (14) | (branch `phase-7`) | `roc/harness/memory/short_term.py`: `job_sheet_entry()` (moved out of `graph/deps.py`, now with `key_facts()`) and `compact(job_sheet, max_tokens)` — keeps the first and newest entries, elides the middle, and falls back to a token-aware character clip (not a hardcoded chars-per-token guess) when even that does not fit |
+| P7.3 Digests | done | `tests/unit/harness/context/test_digest.py` (21, incl. 1 hypothesis property) | (branch `phase-7`) | `roc/harness/context/digest.py`: `LogDigest` (level counts, template normalisation, every ERROR/FATAL kept, top-8 WARN by count, signal-matched INFO/DEBUG, `E{n}:L{seq}` citations, priority-ordered trimming) and `EvidenceDigest` (one line per evidence item, `UNAVAILABLE` lines for failed tool calls, one `LogDigest` per `fetch_logs` item, `top_error_templates()` for the memory query) |
+| P7.4 Context builder | done | `tests/unit/harness/context/test_builder.py` (13, incl. 3 hypothesis property), `test_prompt_context.py` (11) | (branch `phase-7`) | `roc/harness/context/builder.py`: `Section`, `build()` (§9.9.3 steps 1–5: per-section ceiling, priority shrink-then-drop, `ContextOverflow` when must-keep sections alone overflow, a manifest whose per-section tokens sum to the total); `roc/harness/context/prompt_context.py`: the §9.9.3 default section table as data (`SECTION_SPECS`), `ContextBuilder.variables()` (dropped sections become an explicit `"(omitted: context budget)"` marker; `raw=` sections skip JSON-text round-tripping and raise `ContextOverflow` instead of silently truncating an object a template renders with `\|tojson`); `LLMGateway.count_tokens()` added so `roc.harness.context` never imports `litellm` itself (I1); `harness.context` became a package (`context.py` → `context/__init__.py`), `RunCtx` unchanged |
+| P7.5 Wire memory into the graph | done | `tests/unit/graph/nodes/test_evidence.py` (+6) | (branch `phase-7`) | `recall_memory` queries `deps.memory` (opened lazily via `HarnessDeps.memory_factory`, so a node unit test that never touches memory pays nothing for it) with §9.9.1's query (alert summary + top-3 ERROR templates), filtered to `outcome=RESOLVED`; `write_report` upserts RESOLVED incidents only (job id + the same top-3 ERROR templates), escalations stay SQL-only; `diagnose`/`triage`/`plan`/`report` now build their prompt variables through the §9.9.3 context builder (`roc/graph/prompting.py`'s `build_variables`/`counter`/`manifests`, degrading to the un-budgeted text when a hand-built `HarnessDeps` carries no `context`), and every node that calls the builder returns a `context_manifests` entry for its prompt id; the diagnose/triage/plan/report v1 prompts are otherwise unchanged |
+| P7 CR5 completion | done | `tests/crash/test_crash_resume.py::test_cr5_crash_after_the_report_is_written` | (branch `phase-7`) | §9.8.6's CR5 expects exactly one memory document per incident after a crash right after the report is written; P6 had left this assertion as a comment pending P7. Now asserted directly against the persistent collection, keyed by the `thr-`-stripped thread id |
 
 Scope note: `roc/harness/prompt_fixtures.py` is a **fixture-only** stand-in for P5's `gather_evidence` node and P7's context digest (it calls `roc.mockenv.registry.call_tool` directly, the same testbed-level path P2's CLI uses — not the real executor). P5/P7 should replace its callers, not extend it.
 
@@ -154,8 +160,50 @@ Judgment calls:
   `telemetry.flush`.
 
 **Deferred on purpose:** P8's faults and healing (`--faults` still refuses anything but
-`none`), P7's memory (so CR5's memory assertion and `recall_memory` are still stubs), and the
-f30 crash variant §9.8.6 marks optional.
+`none`) and the f30 crash variant §9.8.6 marks optional.
+
+## P7 — memory & context (branch `phase-7`)
+Two independent services, wired into the same four nodes: **long-term memory** (Chroma,
+persistent for real runs / ephemeral-per-run for eval, per I10) gives `diagnose` a "similar
+past incidents" hint it is explicitly told may be wrong; the **context builder** (§9.9.3) is
+what makes it *affordable* to hand a prompt the evidence digest, the job sheet and those hints
+at once without blowing its token budget or silently truncating something load-bearing.
+
+Judgment calls:
+
+- **Memory is opened lazily, not eagerly in `build_deps()`.** Standing up a Chroma client is
+  the most expensive thing `build_deps()` does, and most node unit tests never touch memory —
+  `HarnessDeps.memory` is a property that calls `memory_factory()` on first access and caches
+  the result, so a plan/execute/verify test pays nothing for it, while `recall_memory` and
+  `write_report` still see one real, run-scoped client.
+- **Two `max_distance` thresholds, chosen by `ROC_EMBEDDINGS`.** The hashing embedding ranks
+  documents in essentially the same order as the real ONNX encoder (verified against all 20
+  S-scenarios against the seed set — 19/20 have a correct-root-cause hit in the top 3), but its
+  cosine distances sit on a different scale (seed-set median ≈0.93 vs. the spec's `0.65`
+  calibrated for ONNX). `MemorySpec.distance_for(embeddings)` picks the right one; a single
+  threshold would either drop every hash-mode hit or wave every ONNX-mode one through.
+- **`raw=` sections in `ContextBuilder.variables()`.** `alert`/`diagnosis`/`facts` are rendered
+  with Jinja's `| tojson`, so the template needs the *object*, not budgeted text — but the
+  object still has to be *measured* so the builder's token accounting is honest. `raw=` passes
+  both: the JSON text is what gets counted and (if needed) trimmed, the object is what the
+  template actually receives, and if the section was truncated or dropped this raises
+  `ContextOverflow` rather than handing a template a truncated JSON string to parse.
+- **`job_sheet_entry` moved from `graph/deps.py` to `harness/memory/short_term.py`.** It is
+  short-term memory per §9.9's own naming, not node-wrapper plumbing; `deps.py` now imports it
+  rather than defining it, and P7.2's `key_facts()`/`compact()` live next to it.
+- **The context builder's own `count_tokens` fix found and fixed a real bug in `compact()`'s
+  degrade path**, not just a gap: the original fallback (`lines[-1][:max_tokens*4]`) assumed
+  four characters per token and ignored whatever `count_tokens` callable was actually passed,
+  so a job sheet that could not fit even its newest entry alongside the head was clipped by an
+  arbitrary heuristic instead of to the real budget. Fixed to binary-search a character cut via
+  the same `count_tokens` the rest of `compact()` already uses; `tests/unit/harness/memory/
+  test_short_term.py::test_compact_never_exceeds_the_budget_even_in_the_fully_degraded_case`
+  pins it.
+
+**Deferred on purpose:** `roc eval`'s `EphemeralClient` path exercises the per-run-collection
+isolation (`LongTermMemory.ephemeral`, tested directly) but `roc eval matrix` itself is P9's;
+`doctor --warm-cache`'s download path is exercised manually, not in the fast suite, since it is
+the one place in the project allowed to touch the network.
 
 
 ## Gate results
@@ -166,6 +214,7 @@ f30 crash variant §9.8.6 marks optional.
 - Gate P4 — PASS (built on branch `phase-4`, merged into `main` 2026-12-04): `make check` green (253 passed, 5 skipped, mypy strict clean on `roc.harness.*`); `ROC_LLM_MODE=oracle uv run roc prompts render diagnose@v1 --scenario S01` renders successfully; invariant checks — only `llm.py`/`llm_router.py` import `litellm` (I1), zero `time.sleep` in `src/roc` (I6, pre-existing from P2). `uv run roc llm ping` (manual, needs real API keys) not run in this environment — leave for the user/CI with keys configured. `git tag phase-4` placed on the branch tip before merge.
 - Gate P5 — PASS (2026-12-05, branch `phase-5`): `ROC_LLM_MODE=oracle uv run roc run --scenarios all --faults none --approver auto` → **20/20 RESOLVED**, every one with its ground-truth root cause and runbook, 1–3 writes each, 4 LLM calls and 7–17 tool calls against budgets of 14/90. X01–X05 all reach their expected outcome and reason with zero real writes (APPROVAL_REJECTED, LOW_CONFIDENCE, PRECONDITION_TIMEOUT, LLM_REPAIR_EXHAUSTED, HALTED) — X05 needs the kill switch set, which the E2E test does directly and which becomes `roc halt` in P6.5, so its CLI proof today is `touch var/HALT`. `uv run roc audit verify` → `OK: 575 events verified`. `docs/graph.mmd` committed. `make check` green: 518 passed, 5 skipped, ruff + mypy strict clean.
 - Gate P6 — PASS (2026-12-05, branch `phase-5`): `make test-crash` → **5 passed (CR1–CR5)**, each asserting exit code 137 on the crashing process, a terminal RESOLVED after recovery, `roc audit verify` OK, exactly one approval request and one decision, and — per case — one agent rerun / one side effect per idempotency key / one report. `uv run roc run --scenario S01 --approver human` printed the approval card and exited AWAITING_APPROVAL; `uv run roc approve APR-INC-20261202-S01-46cb64-P1 --by varun` from a second process → **RESOLVED**. `uv run roc audit verify` → `OK: 28 events verified`. `uv run roc history thr-INC-20261202-S01-46cb64` → 12 checkpoints, one per node, with a visible 45s gap between `validate_plan` and `approval_gate` where no process was running. X05 now also has a CLI proof: `roc halt --reason` → `roc run --scenario X05` → ESCALATED/Halted with zero writes → `roc unhalt`. `make check` green: 573 passed, 5 skipped.
+- Gate P7 — PASS (2026-12-07, branch `phase-7`): `make check` green (653 passed, 5 skipped, ruff + mypy strict clean); `make test-crash` → 5 passed (CR1-CR5, CR5 now asserting a single memory document). `ROC_EMBEDDINGS=hash uv run roc memory seed` → 30 incidents; `uv run roc memory search "FileNotFoundError obligation file missing settlement" -k 3` shows a late-file seed incident (`INC-20261108-H03`, `LATE_INPUT_FILE`) in the top 3. `ROC_LLM_MODE=oracle ROC_EMBEDDINGS=hash uv run roc run --scenarios all --faults none --approver auto` → **20/20 RESOLVED**. With `ROC_TRACING=jsonl`, S01's `llm.call` span for `diagnose` carries `roc.context.manifest` (and the queryable `roc.context.tokens`/`roc.context.budget_tokens`). `uv run roc audit verify` → OK on the gate-check run.
 
 ## Decisions (ADRs)
 ## Open issues
