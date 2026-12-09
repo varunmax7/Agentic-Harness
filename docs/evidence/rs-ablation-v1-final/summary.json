@@ -1,0 +1,8 @@
+{
+  "run_set_id": "rs-ablation-v1-final",
+  "kind": "ablation",
+  "llm_mode": "oracle",
+  "created_at": "2026-12-09T19:27:15.124776+00:00",
+  "n_runs": 80,
+  "n_resolved": 53
+}

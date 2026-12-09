@@ -1,0 +1,8 @@
+{
+  "run_set_id": "rs-prompts-v1-final",
+  "kind": "prompts",
+  "llm_mode": "oracle",
+  "created_at": "2026-12-09T19:26:50.851764+00:00",
+  "n_runs": 40,
+  "n_resolved": 34
+}

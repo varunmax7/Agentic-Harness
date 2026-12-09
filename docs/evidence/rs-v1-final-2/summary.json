@@ -1,0 +1,8 @@
+{
+  "run_set_id": "rs-v1-final-2",
+  "kind": "matrix",
+  "llm_mode": "oracle",
+  "created_at": "2026-12-09T19:06:53.118010+00:00",
+  "n_runs": 80,
+  "n_resolved": 59
+}
