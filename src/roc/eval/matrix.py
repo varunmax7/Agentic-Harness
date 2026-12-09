@@ -7,10 +7,14 @@ isolated per run — fresh ids, own `world.db`, own thread, I10) rather than the
 scenario/cell/repeat combinations already present so a crashed or interrupted matrix can be
 resumed with the same `--run-set`.
 
-Note (see PROGRESS.md): until P8 wires the fault injector and healing mechanisms into the
-executor/gateway, every cell runs identically regardless of `faults`/`healing` — the plumbing
-here is correct per spec and needs no change once P8 merges, but the numbers it reports today
-are not yet meaningful fault-tolerance numbers.
+Note (see PROGRESS.md): written before P8 (fault injection, healing) merged into this line,
+when every cell necessarily ran identically regardless of `faults`/`healing`. Confirmed
+real now that P8 is merged (`rs-v1-final`, P11.4's evidence run: `f30-on` 17/20 vs `f30-off`
+2/20 — the plumbing itself needed no change. `_healing_activity_counts` below *did* need a
+fix: it was written against guessed audit event-type names that didn't match what P8
+actually emits (one unified `healing_event` type with the mechanism in the payload, not
+per-mechanism event types) — every cell's retries/repairs/fallbacks/breaker_opens silently
+read 0 until that was corrected.
 """
 
 import json
@@ -43,12 +47,17 @@ CELLS: dict[str, dict[str, Any]] = {
     "f30-off": {"faults": "f30", "healing": False},
 }
 
-#: Audit event types counted into a run's healing-activity row (§9.13.2). All read as 0 until
-#: P8 wires the mechanisms that emit them — see the module docstring.
-_HEALING_EVENT_TYPES = {
-    "healing_retry": "retries",
-    "healing_repair": "repairs",
-    "healing_fallback": "fallbacks",
+#: P8's `ToolExecutor._record_healing_event`/LLMGateway emit every healing mechanism under
+#: one audit `event_type` ("healing_event"), with the specific `HealingEventType` in the
+#: payload's `type` field (not as separate event types) — this maps that field to the
+#: `runs.jsonl` column it counts into (§9.13.2).
+_HEALING_EVENT_TYPE_COLUMN = {
+    "RETRY": "retries",
+    "REPAIR_DETERMINISTIC": "repairs",
+    "REPAIR_REASK": "repairs",
+    "REPAIR_SECONDARY": "repairs",
+    "FALLBACK": "fallbacks",
+    "BREAKER_OPEN": "breaker_opens",
 }
 
 
@@ -182,20 +191,20 @@ def grade_completed_run(
 
 
 def _healing_activity_counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
-    counts = dict.fromkeys(("retries", "repairs", "fallbacks"), 0)
-    counts["breaker_opens"] = 0
+    """Not instrumented: `faults_injected` — the fault injector's decisions (§9.6) aren't
+    separately audited; they only show up indirectly, as the retries/repairs/fallbacks a
+    fault provoked. Reported as 0 honestly rather than approximated."""
+    counts = dict.fromkeys(("retries", "repairs", "fallbacks", "breaker_opens"), 0)
     counts["faults_injected"] = 0
     rows = conn.execute(
-        "SELECT event_type, COUNT(*) AS n FROM audit_events WHERE run_id = ? GROUP BY event_type",
+        "SELECT payload_json FROM audit_events WHERE run_id = ? AND event_type = 'healing_event'",
         (run_id,),
     ).fetchall()
     for row in rows:
-        if row["event_type"] in _HEALING_EVENT_TYPES:
-            counts[_HEALING_EVENT_TYPES[row["event_type"]]] = row["n"]
-        elif row["event_type"] == "breaker_transition":
-            counts["breaker_opens"] = row["n"]
-        elif row["event_type"] == "fault_injected":
-            counts["faults_injected"] = row["n"]
+        event_kind = json.loads(row["payload_json"]).get("type")
+        column = _HEALING_EVENT_TYPE_COLUMN.get(event_kind)
+        if column is not None:
+            counts[column] += 1
     return counts
 
 
