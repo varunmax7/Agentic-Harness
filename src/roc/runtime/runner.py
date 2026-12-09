@@ -97,6 +97,7 @@ def make_run_config(
     llm_mode: Literal["live", "oracle", "mock"] | None = None,
     faults: str = "none",
     healing: bool | None = None,
+    disable_mechanism: Literal["retry", "breaker", "repair", "fallback"] | None = None,
     prompts: str | None = None,
     seed: int = 1,
     run_set_id: str | None = None,
@@ -106,7 +107,9 @@ def make_run_config(
     """Build the `RunConfig` for one run: fresh ids, and the config hash actually in effect."""
     settings = get_settings()
     spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{scenario_id}.yaml")
-    merged = build_config(faults=faults, healing=healing, prompts=prompts)
+    merged = build_config(
+        faults=faults, healing=healing, disable_mechanism=disable_mechanism, prompts=prompts
+    )
 
     run_id = new_run_id()
     incident_id = new_incident_id(
@@ -119,6 +122,7 @@ def make_run_config(
         scenario_id=scenario_id,
         fault_profile=faults,
         healing=merged.harness.healing.enabled,
+        disable_mechanism=disable_mechanism,
         prompt_set=merged.prompts_set,
         approver=approver,
         seed=seed,
@@ -361,6 +365,7 @@ def run_scenario(
     llm_mode: Literal["live", "oracle", "mock"] | None = None,
     faults: str = "none",
     healing: bool | None = None,
+    disable_mechanism: Literal["retry", "breaker", "repair", "fallback"] | None = None,
     prompts: str | None = None,
     seed: int = 1,
     run_set_id: str | None = None,
@@ -380,6 +385,7 @@ def run_scenario(
         llm_mode=llm_mode,
         faults=faults,
         healing=healing,
+        disable_mechanism=disable_mechanism,
         prompts=prompts,
         seed=seed,
         run_set_id=run_set_id,

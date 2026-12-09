@@ -1421,6 +1421,208 @@ def _resolve_run_set(run_set: str, *, kind: str, oracle: bool = False) -> str:
     return resolved
 
 
+@eval_app.command("prompts")
+def eval_prompts(
+    sets: str = typer.Option(..., "--sets", help="comma-separated prompt sets, e.g. v1,v2"),
+    faults: str = typer.Option("f30", "--faults", help="fault profile for the A/B cell"),
+    healing: str = typer.Option("on", "--healing", help="on | off, for the A/B cell"),
+    scenarios: str = typer.Option(
+        "all", "--scenarios", help="'all' for S01-S20, or a comma-separated list"
+    ),
+    repeats: int = typer.Option(1, "--repeats"),
+    seed: int = typer.Option(42, "--seed"),
+    llm_mode: str | None = typer.Option(
+        None, "--llm-mode", help="live | oracle | mock (default: ROC_LLM_MODE)"
+    ),
+    workers: int = typer.Option(1, "--workers"),
+    run_set: str | None = typer.Option(
+        None, "--run-set", help="reuse/resume this run-set id (default: a fresh rs-prompts-<ts>)"
+    ),
+) -> None:
+    """A/B the prompt sets at one cell, same seeds (§9.13.3): resolved rate, diagnosis
+    accuracy, malformed-output rate, tokens, latency per set, plus a McNemar p-value."""
+    from roc.eval.matrix import MatrixOptions, cells_from_options, load_records, run_matrix
+    from roc.eval.stats import mcnemar_exact_from_pairs
+    from roc.knowledge.scenarios import load_all_scenarios
+
+    prompt_sets = [s.strip() for s in sets.split(",") if s.strip()]
+    if len(prompt_sets) < 2:
+        console.print("[red]--sets needs at least two prompt sets, e.g. v1,v2[/red]")
+        raise typer.Exit(code=1)
+    cells = cells_from_options([faults], [healing.strip().lower() == "on"])
+
+    known = sorted(load_all_scenarios())
+    if scenarios == "all":
+        scenario_ids = [s for s in known if s.startswith("S")]
+    else:
+        scenario_ids = [s.strip() for s in scenarios.split(",") if s.strip()]
+
+    run_set_id = run_set or f"rs-prompts-{datetime.now(UTC).strftime('%Y%m%d-%H%M')}"
+    console.print(f"A/B'ing {prompt_sets} on {cells[0].name} x {len(scenario_ids)} scenario(s)...")
+    for prompt_set in prompt_sets:
+        options = MatrixOptions(
+            scenario_ids=scenario_ids,
+            cells=cells,
+            seed=seed,
+            repeats=repeats,
+            prompts=prompt_set,
+            llm_mode=llm_mode,  # type: ignore[arg-type]
+            workers=workers,
+            kind="prompts",
+        )
+        run_matrix(options, run_set_id=run_set_id)
+
+    records = load_records(run_set_id)
+    by_set: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        by_set.setdefault(str(record["prompt_set"]), []).append(record)
+
+    table = Table(title=f"run_set_id={run_set_id}")
+    for column in (
+        "prompt_set",
+        "resolved",
+        "diagnosis accuracy",
+        "malformed/call",
+        "tokens",
+        "wall (s)",
+        "n",
+    ):
+        table.add_column(column)
+    for prompt_set in prompt_sets:
+        rows = by_set.get(prompt_set, [])
+        n = len(rows)
+        resolved = sum(1 for r in rows if r["resolved"])
+        diag_ok = sum(1 for r in rows if r["diagnosis_correct"])
+        total_llm_calls = sum(r["llm_calls"] for r in rows) or 1
+        malformed = sum(r["repairs"] for r in rows)  # a repair implies a malformed response
+        tokens = sum(r["tokens_in"] + r["tokens_out"] for r in rows)
+        wall = sum(r["wall_s"] for r in rows)
+        table.add_row(
+            prompt_set,
+            f"{resolved}/{n}",
+            f"{diag_ok / n:.1%}" if n else "-",
+            f"{malformed / total_llm_calls:.3f}",
+            str(tokens),
+            f"{wall:.1f}",
+            str(n),
+        )
+    console.print(table)
+
+    first, second = prompt_sets[0], prompt_sets[1]
+    by_sid_first = {r["scenario_id"]: r["resolved"] for r in by_set.get(first, [])}
+    by_sid_second = {r["scenario_id"]: r["resolved"] for r in by_set.get(second, [])}
+    common = sorted(set(by_sid_first) & set(by_sid_second))
+    if common:
+        p_value = mcnemar_exact_from_pairs(
+            [by_sid_second[s] for s in common], [by_sid_first[s] for s in common]
+        )
+        console.print(
+            f"McNemar exact p-value ({second} vs {first}, n={len(common)}): {p_value:.4f}"
+        )
+    console.print(f"run_set_id=[bold]{run_set_id}[/bold] ({len(records)} runs)")
+
+
+@eval_app.command("ablation")
+def eval_ablation(
+    mechanisms: str = typer.Option(
+        "retry,breaker,repair,fallback",
+        "--mechanisms",
+        help="comma-separated healing mechanisms to disable one at a time",
+    ),
+    faults: str = typer.Option("f30", "--faults", help="fault profile (healing stays on)"),
+    scenarios: str = typer.Option(
+        "all", "--scenarios", help="'all' for S01-S20, or a comma-separated list"
+    ),
+    repeats: int = typer.Option(1, "--repeats"),
+    seed: int = typer.Option(42, "--seed"),
+    llm_mode: str | None = typer.Option(
+        None, "--llm-mode", help="live | oracle | mock (default: ROC_LLM_MODE)"
+    ),
+    workers: int = typer.Option(1, "--workers"),
+    run_set: str | None = typer.Option(
+        None, "--run-set", help="reuse/resume this run-set id (default: a fresh rs-ablation-<ts>)"
+    ),
+) -> None:
+    """§9.13.5 #9: `faults`-on with healing on, one mechanism disabled per cell."""
+    from roc.eval.matrix import MatrixOptions, ablation_cells, load_records, run_matrix
+    from roc.knowledge.scenarios import load_all_scenarios
+
+    mechanism_list = [m.strip() for m in mechanisms.split(",") if m.strip()]
+    try:
+        cells = ablation_cells(mechanism_list, faults=faults)  # type: ignore[arg-type]
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=1) from exc
+
+    known = sorted(load_all_scenarios())
+    if scenarios == "all":
+        scenario_ids = [s for s in known if s.startswith("S")]
+    else:
+        scenario_ids = [s.strip() for s in scenarios.split(",") if s.strip()]
+
+    options = MatrixOptions(
+        scenario_ids=scenario_ids,
+        cells=cells,
+        seed=seed,
+        repeats=repeats,
+        llm_mode=llm_mode,  # type: ignore[arg-type]
+        workers=workers,
+        kind="ablation",
+    )
+    console.print(
+        f"running {faults}-on minus {mechanism_list} x {len(scenario_ids)} scenario(s)..."
+    )
+    run_set_id = run_matrix(options, run_set_id=run_set)
+    records = load_records(run_set_id)
+
+    table = Table(title=f"run_set_id={run_set_id}")
+    for column in ("disabled mechanism", "resolved", "n"):
+        table.add_column(column)
+    by_cell: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        by_cell.setdefault(str(record["cell"]), []).append(record)
+    for cell in [c.name for c in cells]:
+        rows = by_cell.get(cell, [])
+        resolved = sum(1 for r in rows if r["resolved"])
+        table.add_row(cell, str(resolved), str(len(rows)))
+    console.print(table)
+    console.print(f"run_set_id=[bold]{run_set_id}[/bold] ({len(records)} runs)")
+
+
+@eval_app.command("gate")
+def eval_gate(
+    run_set: str = typer.Option(..., "--run-set", help="matrix run-set id, or 'latest'"),
+    oracle: bool = typer.Option(
+        False, "--oracle", help="the CI profile (§9.13.4): higher headline bar, no FAILED runs"
+    ),
+    crash_junit: str = typer.Option(
+        "var/reports/crash-junit.xml", "--crash-junit", help="`make test-crash`'s JUnit report"
+    ),
+) -> None:
+    """§9.13.4's gate: pass/fail thresholds over a matrix run set. Exits 1 if any check fails."""
+    from roc.eval.gate import evaluate_gate
+    from roc.eval.matrix import load_records
+
+    run_set_id = _resolve_run_set(run_set, kind="matrix", oracle=oracle)
+    records = load_records(run_set_id)
+    result = evaluate_gate(records, Path(crash_junit), oracle=oracle)
+
+    title = f"Gate — run_set_id={run_set_id}" + (" (oracle profile)" if oracle else "")
+    table = Table(title=title)
+    for column in ("check", "result", "detail"):
+        table.add_column(column)
+    for check in result.checks:
+        table.add_row(
+            check.name, "[green]PASS[/green]" if check.passed else "[red]FAIL[/red]", check.detail
+        )
+    console.print(table)
+
+    if not result.passed:
+        console.print("[red]GATE FAILED[/red]")
+        raise typer.Exit(code=1)
+    console.print("[green]GATE PASSED[/green]")
+
+
 # --------------------------------------------------------------------------- API / console (P10)
 
 

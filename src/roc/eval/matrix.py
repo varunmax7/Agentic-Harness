@@ -23,6 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from roc.config import DisableMechanism
 from roc.domain.enums import RootCause
 from roc.domain.run import RunConfig
 from roc.eval.grader import GradeResult, grade_run
@@ -65,11 +66,16 @@ def runs_jsonl_path(run_set_id: str, var_dir: Path | None = None) -> Path:
     return run_set_dir(run_set_id, var_dir) / "runs.jsonl"
 
 
+#: §9.13.5 #9's ablation mechanisms: `f30-on` minus one of these at a time.
+ABLATION_MECHANISMS: tuple[DisableMechanism, ...] = ("retry", "breaker", "repair", "fallback")
+
+
 @dataclass(frozen=True)
 class CellSpec:
     name: str
     faults: str
     healing: bool
+    disable_mechanism: DisableMechanism | None = None
 
 
 def resolve_cells(names: Sequence[str]) -> list[CellSpec]:
@@ -90,16 +96,44 @@ def cells_from_options(faults: Sequence[str], healing: Sequence[bool]) -> list[C
     return out
 
 
-def _already_done(path: Path) -> set[tuple[str, str, int]]:
+def ablation_cells(
+    mechanisms: Sequence[DisableMechanism] = ABLATION_MECHANISMS, *, faults: str = "f30"
+) -> list[CellSpec]:
+    """§9.13.5 #9: healing on, `faults` (default `f30`), one mechanism disabled per cell.
+    Cells are named `no-<mechanism>` — `roc/eval/report.py`'s ablation section groups by
+    `record["cell"]`, so that name alone tells a reader which mechanism a row is missing."""
+    unknown = [m for m in mechanisms if m not in ABLATION_MECHANISMS]
+    if unknown:
+        raise ValueError(f"unknown mechanism(s): {unknown}; known are {ABLATION_MECHANISMS}")
+    return [
+        CellSpec(name=f"no-{m}", faults=faults, healing=True, disable_mechanism=m)
+        for m in mechanisms
+    ]
+
+
+def _effective_prompt_set(prompts: str | None) -> str:
+    """Resolves `None` to `prompts.lock.yaml`'s active set, the same default `build_config`
+    applies — needed so two `run_matrix` calls into the same run set (one per `--sets` value,
+    §9.13.3's `roc eval prompts`) key on the prompt set they actually ran, not just
+    (scenario, cell, repeat), which would otherwise collide and skip the second set entirely.
+    """
+    if prompts is not None:
+        return prompts
+    from roc.config import DEFAULT_CONFIG_DIR, load_prompts_lock
+
+    return load_prompts_lock(DEFAULT_CONFIG_DIR / "prompts.lock.yaml").active
+
+
+def _already_done(path: Path) -> set[tuple[str, str, str, int]]:
     if not path.exists():
         return set()
-    done: set[tuple[str, str, int]] = set()
+    done: set[tuple[str, str, str, int]] = set()
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line:
             continue
         row = json.loads(line)
-        done.add((row["scenario_id"], row["cell"], row["repeat"]))
+        done.add((row["scenario_id"], row["cell"], row["prompt_set"], row["repeat"]))
     return done
 
 
@@ -209,6 +243,7 @@ def build_run_record(
         "cell": run_cfg.cell,
         "fault_profile": run_cfg.fault_profile,
         "healing": run_cfg.healing,
+        "disable_mechanism": run_cfg.disable_mechanism,
         "prompt_set": run_cfg.prompt_set,
         "repeat": run_cfg.repeat,
         "seed": run_cfg.seed,
@@ -273,6 +308,7 @@ def run_matrix(
     rs_dir = run_set_dir(run_set_id, var_dir)
     path = runs_jsonl_path(run_set_id, var_dir)
     done = _already_done(path)
+    prompt_set = _effective_prompt_set(options.prompts)
 
     specs = load_all_scenarios(DEFAULT_SCENARIOS_DIR)
     jobs = [
@@ -280,14 +316,14 @@ def run_matrix(
         for sid in options.scenario_ids
         for cell in options.cells
         for r in range(options.repeats)
-        if (sid, cell.name, r) not in done
+        if (sid, cell.name, prompt_set, r) not in done
     ]
 
     def run_one(job: tuple[str, CellSpec, int]) -> dict[str, Any]:
         scenario_id, cell, repeat = job
         spec = specs[scenario_id]
         is_safety = scenario_id.startswith("X")
-        run_dir = rs_dir / "runs" / scenario_id / cell.name / str(repeat)
+        run_dir = rs_dir / "runs" / scenario_id / cell.name / prompt_set / str(repeat)
         t0 = time.monotonic()
         result = run_scenario(
             scenario_id,
@@ -295,6 +331,7 @@ def run_matrix(
             llm_mode=options.llm_mode,
             faults=cell.faults,
             healing=cell.healing,
+            disable_mechanism=cell.disable_mechanism,
             prompts=options.prompts,
             seed=options.seed + repeat,
             run_set_id=run_set_id,

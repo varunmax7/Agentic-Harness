@@ -10,7 +10,7 @@ import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict
@@ -352,11 +352,44 @@ class MergedConfig(BaseModel):
     config_hash: str
 
 
+#: §9.13.5 #9's ablation mechanisms, and the existing (no new schema fields) knob each one
+#: overlays to mean "disabled" once P8's retry/breaker/repair/fallback code reads it: a single
+#: attempt (no retry), a threshold no run can reach (breaker never opens), zero re-asks and no
+#: secondary-model escalation (no repair), and the fallback spec's own `enabled` flag.
+DisableMechanism = Literal["retry", "breaker", "repair", "fallback"]
+
+_NEVER_TRIPS_THRESHOLD = 1_000_000_000
+
+
+def _disable_healing_mechanism(healing: HealingSpec, mechanism: DisableMechanism) -> HealingSpec:
+    if mechanism == "retry":
+        no_retry = healing.retry.model_copy(
+            update={
+                "read": healing.retry.read.model_copy(update={"max_attempts": 1}),
+                "write": healing.retry.write.model_copy(update={"max_attempts": 1}),
+            }
+        )
+        return healing.model_copy(update={"retry": no_retry})
+    if mechanism == "breaker":
+        no_breaker = healing.breaker.model_copy(
+            update={"failure_threshold": _NEVER_TRIPS_THRESHOLD}
+        )
+        return healing.model_copy(update={"breaker": no_breaker})
+    if mechanism == "repair":
+        no_repair = healing.repair.model_copy(
+            update={"max_reasks": 0, "secondary_model_last_resort": False}
+        )
+        return healing.model_copy(update={"repair": no_repair})
+    no_fallback = healing.fallback.model_copy(update={"enabled": False})
+    return healing.model_copy(update={"fallback": no_fallback})
+
+
 def build_config(
     config_dir: Path = DEFAULT_CONFIG_DIR,
     *,
     faults: str = "none",
     healing: bool | None = None,
+    disable_mechanism: DisableMechanism | None = None,
     prompts: str | None = None,
     env: Mapping[str, str] | None = None,
 ) -> MergedConfig:
@@ -369,6 +402,10 @@ def build_config(
     if healing is not None:
         harness = harness.model_copy(
             update={"healing": harness.healing.model_copy(update={"enabled": healing})}
+        )
+    if disable_mechanism is not None:
+        harness = harness.model_copy(
+            update={"healing": _disable_healing_mechanism(harness.healing, disable_mechanism)}
         )
 
     resolved_profile = resolve_fault_profile(faults_cfg, faults)

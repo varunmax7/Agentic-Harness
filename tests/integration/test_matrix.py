@@ -6,7 +6,9 @@ from pathlib import Path
 import pytest
 
 from roc.eval.matrix import (
+    ABLATION_MECHANISMS,
     MatrixOptions,
+    ablation_cells,
     cells_from_options,
     load_records,
     resolve_cells,
@@ -93,6 +95,58 @@ def test_run_matrix_covers_every_requested_combination(tmp_path: Path) -> None:
     }
     assert combos == expected
     assert runs_jsonl_path(run_set_id, tmp_path).exists()
+
+
+def test_two_prompt_sets_into_the_same_run_set_do_not_collide(tmp_path: Path) -> None:
+    """§9.13.3's `roc eval prompts --sets v1,v2` calls run_matrix once per set into the same
+    run_set_id, same (scenario, cell, repeat) each time — only prompt_set differs."""
+    cells = resolve_cells(["f0-on"])
+    run_set_id = "rs-prompts-ab"
+    for prompt_set in ("v1", "v2"):
+        opts = MatrixOptions(
+            scenario_ids=["S01"],
+            cells=cells,
+            repeats=1,
+            llm_mode="oracle",
+            prompts=prompt_set,
+            kind="prompts",
+        )
+        run_matrix(opts, run_set_id=run_set_id, var_dir=tmp_path)
+
+    records = load_records(run_set_id, var_dir=tmp_path)
+    assert len(records) == 2
+    assert {r["prompt_set"] for r in records} == {"v1", "v2"}
+    assert all(r["scenario_id"] == "S01" and r["cell"] == "f0-on" for r in records)
+
+
+def test_ablation_cells_run_healing_on_with_one_mechanism_disabled(tmp_path: Path) -> None:
+    """§9.13.5 #9's `roc eval ablation`: `faults`-on, healing on, one mechanism disabled per
+    cell — each cell's `disable_mechanism` and `config_hash` must actually differ, so the
+    knob is real even before P8's healing code is wired in to read it (see matrix.py's
+    module docstring)."""
+    cells = ablation_cells(["retry", "fallback"], faults="f30")
+    opts = MatrixOptions(
+        scenario_ids=["S01"], cells=cells, repeats=1, llm_mode="oracle", kind="ablation"
+    )
+    run_set_id = run_matrix(opts, run_set_id="rs-ablation-test", var_dir=tmp_path)
+    records = load_records(run_set_id, var_dir=tmp_path)
+
+    assert {r["cell"] for r in records} == {"no-retry", "no-fallback"}
+    by_cell = {r["cell"]: r for r in records}
+    assert by_cell["no-retry"]["disable_mechanism"] == "retry"
+    assert by_cell["no-fallback"]["disable_mechanism"] == "fallback"
+    assert by_cell["no-retry"]["healing"] is True
+    assert by_cell["no-retry"]["config_hash"] != by_cell["no-fallback"]["config_hash"]
+
+
+def test_ablation_cells_rejects_unknown_mechanism() -> None:
+    with pytest.raises(ValueError, match="unknown mechanism"):
+        ablation_cells(["retry", "not-a-mechanism"])  # type: ignore[list-item]
+
+
+def test_ablation_cells_default_covers_every_mechanism() -> None:
+    cells = ablation_cells()
+    assert {c.disable_mechanism for c in cells} == set(ABLATION_MECHANISMS)
 
 
 def test_safety_scenario_is_graded_without_ground_truth(tmp_path: Path) -> None:
