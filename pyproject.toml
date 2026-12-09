@@ -1,6 +1,6 @@
 [project]
 name = "resilient-ops-copilot"
-version = "0.1.0"
+version = "1.0.0"
 description = "Resilient Ops Copilot — agentic harness engineering capstone"
 requires-python = ">=3.11"
 dependencies = [
