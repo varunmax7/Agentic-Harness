@@ -7,7 +7,7 @@ from fastapi.responses import PlainTextResponse
 
 from roc.api import service
 from roc.api.deps import get_var_dir
-from roc.api.schemas import ScenarioSummary
+from roc.api.schemas import AppConfig, ScenarioSummary
 
 router = APIRouter(tags=["misc"])
 
@@ -15,6 +15,11 @@ router = APIRouter(tags=["misc"])
 @router.get("/health")
 def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@router.get("/config")
+def config() -> AppConfig:
+    return AppConfig(**service.app_config())
 
 
 @router.get("/scenarios")

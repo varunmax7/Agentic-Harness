@@ -39,6 +39,20 @@ def _harness_conn(var_dir: Path | None) -> sqlite3.Connection:
 # -- scenarios ---------------------------------------------------------------
 
 
+def app_config() -> dict[str, str]:
+    """`GET /api/config`: the Phoenix project/UI URL for the incident detail page's trace-id
+    link (§9.14.3) — derived from `harness.yaml`'s OTLP `phoenix_endpoint`
+    (`.../v1/traces` -> Phoenix's own UI serves the same host)."""
+    from roc.config import DEFAULT_CONFIG_DIR, build_config
+
+    observability = build_config(DEFAULT_CONFIG_DIR).harness.observability
+    ui_base = observability.phoenix_endpoint.removesuffix("/v1/traces")
+    return {
+        "project": observability.project,
+        "phoenix_ui_url": f"{ui_base}/projects",
+    }
+
+
 def list_scenarios() -> list[dict[str, str]]:
     return [
         {"id": s.id, "title": s.title, "difficulty": s.difficulty, "family": s.family}
@@ -164,8 +178,8 @@ def recovery_sweep(worker: RunWorker, var_dir: Path | None) -> list[str]:
 
 def events_since(conn: sqlite3.Connection, thread_id: str, since_seq: int) -> list[dict[str, Any]]:
     rows = conn.execute(
-        "SELECT seq, ts_utc, event_type, actor, thread_id, payload_json FROM audit_events "
-        "WHERE thread_id = ? AND seq > ? ORDER BY seq ASC",
+        "SELECT seq, ts_utc, event_type, actor, thread_id, payload_json, trace_id, span_id "
+        "FROM audit_events WHERE thread_id = ? AND seq > ? ORDER BY seq ASC",
         (thread_id, since_seq),
     ).fetchall()
     return [dict(row) for row in rows]
@@ -269,6 +283,7 @@ def set_halt(on: bool, reason: str | None, var_dir: Path | None) -> dict[str, An
 
 
 __all__ = [
+    "app_config",
     "list_scenarios",
     "start_run",
     "list_runs",

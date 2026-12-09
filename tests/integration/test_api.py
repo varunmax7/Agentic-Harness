@@ -50,6 +50,13 @@ def test_health(client: Any) -> None:
     assert client.get("/api/health").json() == {"status": "ok"}
 
 
+def test_config_exposes_the_phoenix_project_and_ui_url(client: Any) -> None:
+    body = client.get("/api/config").json()
+    assert body["project"]
+    assert body["phoenix_ui_url"].endswith("/projects")
+    assert "/v1/traces" not in body["phoenix_ui_url"]
+
+
 def test_scenarios_lists_known_ids(client: Any) -> None:
     ids = {s["id"] for s in client.get("/api/scenarios").json()}
     assert "S01" in ids
@@ -152,6 +159,7 @@ def test_run_events_stream_sees_the_audit_trail(client: Any) -> None:
             if len(data_lines) >= 20:
                 break
     assert any("tool_called" in line for line in data_lines)
+    assert any('"trace_id"' in line for line in data_lines)
 
 
 @pytest.mark.crash

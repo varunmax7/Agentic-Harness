@@ -85,6 +85,17 @@ class AuditEvent(BaseModel):
     actor: str
     thread_id: str | None
     payload_json: str
+    trace_id: str | None = None
+    span_id: str | None = None
+
+
+class AppConfig(BaseModel):
+    """`GET /api/config`: just enough of `harness.yaml` for the console chrome — the trace id
+    copy button's Phoenix link (§9.14.3) and nothing else; everything that drives agent
+    behaviour stays server-side."""
+
+    project: str
+    phoenix_ui_url: str
 
 
 class RunSnapshot(BaseModel):
