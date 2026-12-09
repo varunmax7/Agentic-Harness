@@ -88,3 +88,37 @@ def test_build_config_is_deterministic_for_same_inputs() -> None:
 def test_build_config_unknown_prompt_set_raises() -> None:
     with pytest.raises(ConfigError):
         build_config(CONFIG_DIR, faults="none", prompts="v99", env=ENV)
+
+
+def test_disable_mechanism_retry_caps_both_attempt_counts_at_one() -> None:
+    baseline = build_config(CONFIG_DIR, faults="f30", healing=True, env=ENV)
+    cfg = build_config(CONFIG_DIR, faults="f30", healing=True, disable_mechanism="retry", env=ENV)
+    assert cfg.harness.healing.enabled is True  # ablation disables one mechanism, not healing
+    assert cfg.harness.healing.retry.read.max_attempts == 1
+    assert cfg.harness.healing.retry.write.max_attempts == 1
+    assert cfg.harness.healing.breaker == baseline.harness.healing.breaker
+    assert cfg.config_hash != baseline.config_hash
+
+
+def test_disable_mechanism_breaker_sets_an_unreachable_threshold() -> None:
+    cfg = build_config(CONFIG_DIR, faults="f30", healing=True, disable_mechanism="breaker", env=ENV)
+    assert cfg.harness.healing.breaker.failure_threshold >= 1_000_000_000
+
+
+def test_disable_mechanism_repair_zeroes_reasks_and_drops_secondary_model() -> None:
+    cfg = build_config(CONFIG_DIR, faults="f30", healing=True, disable_mechanism="repair", env=ENV)
+    assert cfg.harness.healing.repair.max_reasks == 0
+    assert cfg.harness.healing.repair.secondary_model_last_resort is False
+
+
+def test_disable_mechanism_fallback_turns_off_the_fallback_flag() -> None:
+    cfg = build_config(
+        CONFIG_DIR, faults="f30", healing=True, disable_mechanism="fallback", env=ENV
+    )
+    assert cfg.harness.healing.fallback.enabled is False
+
+
+def test_disable_mechanism_is_deterministic_and_order_independent_of_healing_overlay() -> None:
+    cfg1 = build_config(CONFIG_DIR, faults="f30", healing=True, disable_mechanism="retry", env=ENV)
+    cfg2 = build_config(CONFIG_DIR, faults="f30", healing=True, disable_mechanism="retry", env=ENV)
+    assert cfg1.config_hash == cfg2.config_hash

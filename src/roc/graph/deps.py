@@ -249,7 +249,10 @@ def build_deps(
         world = World.create(run_dir, spec, business_date=business_date)
 
     merged = build_config(
-        faults=run_cfg.fault_profile, healing=run_cfg.healing, prompts=run_cfg.prompt_set
+        faults=run_cfg.fault_profile,
+        healing=run_cfg.healing,
+        disable_mechanism=run_cfg.disable_mechanism,
+        prompts=run_cfg.prompt_set,
     )
 
     runbooks = load_all_runbooks()

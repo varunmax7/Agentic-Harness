@@ -13,6 +13,7 @@ class RunConfig(BaseModel):
     scenario_id: str
     fault_profile: str
     healing: bool
+    disable_mechanism: Literal["retry", "breaker", "repair", "fallback"] | None = None
     prompt_set: str
     approver: Literal["human", "auto", "scripted"]
     seed: int
