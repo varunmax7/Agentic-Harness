@@ -1,0 +1,190 @@
+"""The Ops Console API, end to end (implementation.md §P10.1/§9.14.2).
+
+Oracle mode throughout, same reason as `test_graph_e2e.py`: what's under test is the API's
+wiring to the real `Runner` (the background worker, the recovery sweep, approvals, halt),
+not model quality. `TestClient` runs the app's lifespan (so the worker starts and the recovery
+sweep executes) and drives requests synchronously; the graph itself still runs on the worker's
+own threads, so each assertion polls `GET /api/runs/{thread_id}` for the state it needs.
+"""
+
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from roc.api.app import create_app
+
+pytestmark = pytest.mark.integration
+
+POLL_TIMEOUT_S = 20.0
+POLL_INTERVAL_S = 0.1
+
+
+@pytest.fixture
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setenv("ROC_LLM_MODE", "oracle")
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+    with TestClient(create_app(var_dir=tmp_path)) as c:
+        yield c
+
+
+def _wait_for_status(client: Any, thread_id: str, *statuses: str) -> dict[str, Any]:
+    """Polls `GET /api/runs/{thread_id}` until it reaches one of `statuses`. A 404 is not a
+    failure here: the worker's background thread may not have inserted the `runs` row yet
+    by the time this fires its first poll, so it is treated the same as "not there yet"."""
+    deadline = time.monotonic() + POLL_TIMEOUT_S
+    last: dict[str, Any] = {}
+    while time.monotonic() < deadline:
+        resp = client.get(f"/api/runs/{thread_id}")
+        if resp.status_code == 200:
+            last = resp.json()
+            if last["status"] in statuses:
+                return last
+        time.sleep(POLL_INTERVAL_S)
+    raise AssertionError(f"{thread_id} never reached {statuses}, last saw {last.get('status')}")
+
+
+def test_health(client: Any) -> None:
+    assert client.get("/api/health").json() == {"status": "ok"}
+
+
+def test_scenarios_lists_known_ids(client: Any) -> None:
+    ids = {s["id"] for s in client.get("/api/scenarios").json()}
+    assert "S01" in ids
+    assert "X01" in ids
+
+
+def test_start_run_resolves_with_auto_approver(client: Any) -> None:
+    started = client.post("/api/runs", json={"scenario_id": "S01", "approver": "auto"})
+    assert started.status_code == 200
+    body = started.json()
+    assert body["thread_id"] and body["run_id"]
+
+    final = _wait_for_status(client, body["thread_id"], "RESOLVED", "ESCALATED", "FAILED")
+    assert final["status"] == "RESOLVED"
+    assert final["diagnosis"] is not None
+    assert final["report"] is not None
+
+    listed = client.get("/api/runs").json()
+    assert any(r["thread_id"] == body["thread_id"] for r in listed)
+    filtered = client.get("/api/runs", params={"status": "RESOLVED"}).json()
+    assert any(r["thread_id"] == body["thread_id"] for r in filtered)
+
+    report_resp = client.get(f"/api/reports/{final['incident_id']}")
+    assert report_resp.status_code == 200
+    assert final["incident_id"] in report_resp.text
+
+
+def test_get_run_404_for_unknown_thread(client: Any) -> None:
+    assert client.get("/api/runs/thr-does-not-exist").status_code == 404
+
+
+def test_resume_404_for_unknown_thread(client: Any) -> None:
+    assert client.post("/api/runs/thr-does-not-exist/resume").status_code == 404
+
+
+def test_report_404_for_unknown_incident(client: Any) -> None:
+    assert client.get("/api/reports/INC-does-not-exist").status_code == 404
+
+
+def test_human_approval_flow(client: Any) -> None:
+    started = client.post("/api/runs", json={"scenario_id": "S01", "approver": "human"})
+    thread_id = started.json()["thread_id"]
+
+    _wait_for_status(client, thread_id, "AWAITING_APPROVAL")
+
+    pending = client.get("/api/approvals", params={"status": "pending"}).json()
+    mine = next(a for a in pending if a["thread_id"] == thread_id)
+
+    decided = client.post(
+        f"/api/approvals/{mine['approval_id']}",
+        json={"decision": "approved", "approver": "console-test", "comment": "looks right"},
+    )
+    assert decided.status_code == 200
+    assert decided.json() == {"accepted": True}
+
+    final = _wait_for_status(client, thread_id, "RESOLVED", "ESCALATED", "FAILED")
+    assert final["status"] == "RESOLVED"
+
+    decided_approvals = client.get("/api/approvals", params={"status": "approved"}).json()
+    assert any(a["approval_id"] == mine["approval_id"] for a in decided_approvals)
+
+
+def test_approve_404_for_unknown_approval(client: Any) -> None:
+    resp = client.post(
+        "/api/approvals/APR-does-not-exist",
+        json={"decision": "approved", "approver": "console-test"},
+    )
+    assert resp.status_code == 404
+
+
+def test_halt_switch(client: Any) -> None:
+    assert client.get("/api/admin/halt").json() == {"on": False, "reason": None, "since": None}
+
+    missing_reason = client.put("/api/admin/halt", json={"on": True})
+    assert missing_reason.status_code == 422
+
+    halted = client.put("/api/admin/halt", json={"on": True, "reason": "console test"})
+    assert halted.status_code == 200
+    body = halted.json()
+    assert body["on"] is True
+    assert body["reason"] == "console test"
+
+    assert client.get("/api/admin/halt").json()["on"] is True
+
+    unhalted = client.put("/api/admin/halt", json={"on": False})
+    assert unhalted.json() == {"on": False, "reason": None, "since": None}
+
+
+def test_run_events_stream_sees_the_audit_trail(client: Any) -> None:
+    started = client.post("/api/runs", json={"scenario_id": "S01", "approver": "auto"})
+    thread_id = started.json()["thread_id"]
+    _wait_for_status(client, thread_id, "RESOLVED", "ESCALATED", "FAILED")
+
+    with client.stream("GET", f"/api/runs/{thread_id}/events") as resp:
+        assert resp.status_code == 200
+        data_lines: list[str] = []
+        for line in resp.iter_lines():
+            if line.startswith("data: "):
+                data_lines.append(line)
+            if len(data_lines) >= 20:
+                break
+    assert any("tool_called" in line for line in data_lines)
+
+
+@pytest.mark.crash
+def test_startup_sweeps_a_run_left_running_by_a_crash(tmp_path: Path) -> None:
+    """§P10.1's recovery sweep: a run neither terminal nor `AWAITING_APPROVAL` in the `runs`
+    table is resumed automatically on startup — the server-restart analogue of `make
+    test-crash`'s CR2 (dies at the entry of `execute`, with a real checkpoint already on disk
+    and `runs.status` stuck at `RUNNING`). We reuse that exact crash point via a real
+    subprocess (so the process really dies, the way a server restart would find it) and then
+    just start the app against the same `var_dir` — no `roc resume` call at all."""
+    import os
+    import re
+    import subprocess
+
+    env = {
+        **os.environ,
+        "ROC_VAR_DIR": str(tmp_path),
+        "ROC_LLM_MODE": "oracle",
+        "ROC_CRASH_AT": "CR2",
+    }
+    proc = subprocess.run(
+        ["uv", "run", "roc", "run", "--scenario", "S01", "--approver", "auto"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+    assert proc.returncode == 137, proc.stdout + proc.stderr
+    match = re.search(r"thread_id=(\S+)", proc.stdout)
+    assert match, f"the run must print its thread id before it can crash:\n{proc.stdout}"
+    thread_id = match.group(1)
+
+    with TestClient(create_app(var_dir=tmp_path)) as client:
+        final = _wait_for_status(client, thread_id, "RESOLVED", "ESCALATED", "FAILED")
+    assert final["status"] == "RESOLVED"

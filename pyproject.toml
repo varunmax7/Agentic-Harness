@@ -32,6 +32,11 @@ src = ["src", "tests"]
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "SIM"]
 
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI's `Depends()`/`Query()` *must* be called in a default argument — that's how FastAPI's
+# own dependency injection recognises them (§P10.1's API routes use this throughout).
+extend-immutable-calls = ["fastapi.Depends", "fastapi.Query", "fastapi.Path", "fastapi.Body"]
+
 [tool.mypy]
 python_version = "3.12"
 

@@ -183,16 +183,6 @@ def schema_export(
     console.print(f"wrote {count} schemas to {out_dir}")
 
 
-def _stub_app(name: str) -> typer.Typer:
-    sub = typer.Typer(no_args_is_help=True, help=f"{name} commands (implemented in a later phase).")
-    app.add_typer(sub, name=name)
-    return sub
-
-
-for _name in ("serve",):
-    _stub_app(_name)
-
-
 # ------------------------------------------------------------- scenario / world / tools (P2)
 
 scenario_app = typer.Typer(no_args_is_help=True)
@@ -1429,3 +1419,20 @@ def _resolve_run_set(run_set: str, *, kind: str, oracle: bool = False) -> str:
         )
         raise typer.Exit(code=1)
     return resolved
+
+
+# --------------------------------------------------------------------------- API / console (P10)
+
+
+@app.command("serve")
+def serve_cmd(
+    host: str = typer.Option("127.0.0.1", "--host", help="bind address (local only — §9.14.2)"),
+    port: int = typer.Option(8000, "--port"),
+) -> None:
+    """Serve the API (and, once P10.2+ builds it, the console) — local only."""
+    import uvicorn
+
+    from roc.api.app import create_app
+
+    console.print(f"serving on http://{host}:{port} (var dir: {get_settings().var_dir})")
+    uvicorn.run(create_app(), host=host, port=port, log_level="info")
