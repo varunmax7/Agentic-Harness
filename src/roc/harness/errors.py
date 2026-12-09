@@ -144,3 +144,50 @@ class ContextOverflow(HarnessError):
         self.tokens = tokens
         self.budget = budget
         self.sections = sections
+
+
+class ToolTimeout(HarnessError):
+    """A tool call timed out: a real deadline or a §9.6.3 TIMEOUT/WRITE_TIMEOUT_* fault.
+    Retryable."""
+
+    def __init__(self, tool: str) -> None:
+        super().__init__(f"{tool} timed out")
+        self.tool = tool
+
+
+class ToolUnavailable(HarnessError):
+    """A tool call failed with a transient server error (§9.6.3 TRANSIENT_5XX /
+    SUSTAINED_OUTAGE). Retryable."""
+
+    def __init__(self, tool: str, status_code: int) -> None:
+        super().__init__(f"{tool} unavailable: HTTP {status_code}")
+        self.tool = tool
+        self.status_code = status_code
+
+
+class ToolRateLimited(HarnessError):
+    """A tool call was rate-limited (§9.6.3 RATE_LIMIT_429). Retryable, honouring
+    `retry_after_s`."""
+
+    def __init__(self, tool: str, retry_after_s: int) -> None:
+        super().__init__(f"{tool} rate limited: retry after {retry_after_s}s")
+        self.tool = tool
+        self.retry_after_s = retry_after_s
+
+
+class ToolMalformedResponse(HarnessError):
+    """A tool's response could not be validated (§9.6.3 MALFORMED_PAYLOAD /
+    TRUNCATED_PAYLOAD). Retryable."""
+
+    def __init__(self, tool: str, detail: str) -> None:
+        super().__init__(f"{tool} returned a malformed response: {detail}")
+        self.tool = tool
+
+
+class CircuitOpen(HarnessError):
+    """§9.11.3: the per-(run, tool) circuit breaker is OPEN; the call failed fast with no
+    fault draw consumed."""
+
+    def __init__(self, tool: str) -> None:
+        super().__init__(f"circuit open for {tool}")
+        self.tool = tool

@@ -45,6 +45,7 @@ from roc.runtime.crash import crash_point
 ERROR_REASONS: dict[str, EscalationReason] = {
     "RequiredToolUnavailable": EscalationReason.REQUIRED_TOOL_UNAVAILABLE,
     "LLMError": EscalationReason.LLM_REPAIR_EXHAUSTED,
+    "RepairExhausted": EscalationReason.LLM_REPAIR_EXHAUSTED,
     "NoRunbookMatch": EscalationReason.NO_RUNBOOK_MATCH,
     "BudgetExceeded": EscalationReason.BUDGET_EXCEEDED,
     "Halted": EscalationReason.HALTED,
@@ -54,6 +55,12 @@ ERROR_REASONS: dict[str, EscalationReason] = {
     "ToolArgsInvalid": EscalationReason.WRITE_FAILED,
     "ToolResultInvalid": EscalationReason.WRITE_FAILED,
     "ConditionNotObservable": EscalationReason.VERIFICATION_FAILED,
+    # §8 P8: tool-layer faults that survive retry + the circuit breaker, on a write step.
+    "ToolTimeout": EscalationReason.WRITE_FAILED,
+    "ToolUnavailable": EscalationReason.WRITE_FAILED,
+    "ToolRateLimited": EscalationReason.WRITE_FAILED,
+    "ToolMalformedResponse": EscalationReason.WRITE_FAILED,
+    "CircuitOpen": EscalationReason.REQUIRED_TOOL_UNAVAILABLE,
 }
 
 
@@ -330,7 +337,7 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         narrative = _fallback_narrative(alert, diagnosis, outcome, deps.scenario.title)
     else:
         narrative = result.data
-        budget["llm_calls"] = budget.get("llm_calls", 0) + 1
+        budget["llm_calls"] = budget.get("llm_calls", 0) + result.attempts
         budget["tokens_in"] = budget.get("tokens_in", 0) + result.tokens_in
         budget["tokens_out"] = budget.get("tokens_out", 0) + result.tokens_out
         budget["cost_usd"] = budget.get("cost_usd", 0.0) + result.cost_usd

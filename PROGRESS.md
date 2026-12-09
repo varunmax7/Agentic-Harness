@@ -1,5 +1,41 @@
 # PROGRESS — Resilient Ops Copilot
-Current phase: P9 (in progress, branch `phase-9`, off `phase-7`) · Last gate passed: P7 · Next step: resume P9.2 (trace completeness)
+Current phase: P10 (starting, branch `phase-10`, off `phase-9` tip `f8d8aff` + merged `phase-8`) · Last gate passed: P8 · Next step: P10.1 (API layer)
+
+> **Merge (2026-12-09):** `phase-8` (self-healing, Gate P8 PASS) was merged into a new `phase-10`
+> branch/worktree, based on `phase-9`'s tip (P9.1-P9.4 committed; P9.5/P9.6 still in progress in
+> `.claude/worktrees/phase-9` by another session at merge time — not touched here, so that
+> worktree can keep working and merge phase-9's remainder in later). This finally reconciles the
+> P7/P9 (memory, context, eval) and P8 (fault injection, retry/breaker, LLM repair) lines that had
+> been built independently since they forked off the `phase-6` tip. Four real conflicts, all
+> genuine both-sides-added-something cases, not reverts:
+> - `src/roc/harness/errors.py` — both sides only added new `HarnessError` subclasses; kept both
+>   (P7's `MemoryUnavailable`/`ContextOverflow` + P8's `ToolTimeout`/`ToolUnavailable`/
+>   `ToolRateLimited`/`ToolMalformedResponse`/`CircuitOpen`).
+> - `src/roc/graph/nodes/evidence.py` — import-only conflict; kept both `EvidenceDigest` (P7) and
+>   `CircuitOpen` (P8, already used in the body for the degraded-tool-call branch).
+> - `src/roc/harness/llm.py` — `LLMGateway.structured()` needed both P7's `context_manifest` param
+>   (carried onto the `llm.call` span and the `llm_called` audit row) and P8's `semantic_validators`
+>   param plus the whole retry/corrupt/repair pipeline (`_complete`, `_try_parse`, `_repair`,
+>   `attempts`/`model_requested`/`model_served`). Resolved by using P8's call path throughout and
+>   folding `context_manifest` into the `span_attrs` dict P8's span call already consumed, and into
+>   the audit payload alongside P8's `attempts` field.
+> - `src/roc/graph/nodes/diagnose.py` — P8 had locally redefined `_memory_hints_text`/
+>   `_job_sheet_text`/`_feedback_text` (duplicates of what P7 had already moved to
+>   `roc.harness.prompt_vars` as `memory_hints_text`/`job_sheet_text`/`feedback_text`, imported at
+>   the top of this file) — dropped P8's dead local copies, kept the imports, kept P8's
+>   `_evidence_refs_exist` semantic validator, and passed both `context_manifest=manifest` and
+>   `semantic_validators=[...]` into the merged `structured()` call.
+>
+> Verified post-merge, all in this worktree: `make check` → **833 passed, 5 skipped**, ruff +
+> mypy strict clean. `ROC_LLM_MODE=oracle ROC_EMBEDDINGS=hash uv run roc run --scenarios all
+> --faults f30 --healing on --approver auto` → **20/20 RESOLVED** (memory recall, context
+> manifests, fault injection and the repair pipeline all exercised together for the first time).
+> `make test-crash` → **5 passed** (CR1–CR5). `uv run roc audit verify` → `OK: 567 events
+> verified`. No app code changes beyond the conflict resolutions above — this commit is the merge
+> plus this note.
+
+> P9 is being built on its own branch in its own worktree (`.claude/worktrees/phase-9`, off
+> `phase-7`'s tip) in parallel with P8 (self-healing), which is being built concurrently by
 
 > P9 is being built on its own branch in its own worktree (`.claude/worktrees/phase-9`, off
 > `phase-7`'s tip) in parallel with P8 (self-healing), which is being built concurrently by

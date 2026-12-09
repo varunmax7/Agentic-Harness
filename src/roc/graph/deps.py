@@ -48,6 +48,7 @@ from roc.knowledge.runbooks import (
 )
 from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, ScenarioSpec, load_scenario
 from roc.mockenv.clock import SimClock
+from roc.mockenv.faults import FaultInjector, ScenarioFaultOverrides
 from roc.mockenv.registry import REGISTRY, call_tool, get_spec
 from roc.mockenv.world import World
 from roc.settings import get_settings
@@ -255,6 +256,12 @@ def build_deps(
     runbooks = load_all_runbooks()
     approvals = ApprovalsStore(harness_conn)
     action_log = ActionLog(harness_conn)
+    run_key = f"{run_cfg.scenario_id}|r{run_cfg.repeat}"
+    fault_injector = FaultInjector(
+        merged.fault_profile,
+        run_cfg.seed,
+        scenario_overrides=ScenarioFaultOverrides.from_dict(spec.fault_overrides),
+    )
     executor = ToolExecutor(
         harness_conn,
         _MockToolRegistry(),
@@ -263,13 +270,24 @@ def build_deps(
         action_log,
         _RunbookGuard(runbooks),
         base_var_dir,
+        fault_injector=fault_injector,
+        run_key=run_key,
+        next_call_index=world.next_fault_call_index,
+        clock=world.clock,
+        retry_cfg=merged.harness.healing.retry,
+        breaker_cfg=merged.harness.healing.breaker,
+        healing_enabled=run_cfg.healing,
     )
     llm = LLMGateway(
         llm_mode=run_cfg.llm_mode,
         healing=run_cfg.healing,
         models=merged.models,
+        healing_cfg=merged.harness.healing,
         mock_responses=mock_responses,
         conn=harness_conn,
+        fault_injector=fault_injector,
+        run_key=run_key,
+        next_call_index=world.next_fault_call_index,
     )
     tokeniser = _tokeniser_model(merged.models)
     context = ContextBuilder(
@@ -376,7 +394,9 @@ def make_node(
     Every decorated node gets: one `node.<name>` span, a pre-flight status-transition check
     and budget check, `HarnessError` turned into `last_error` (I4 — `GraphInterrupt` is not a
     `HarnessError`, so `interrupt()` inside a node still propagates and is never caught here),
-    and a job-sheet entry appended on every call, success or failure.
+    a job-sheet entry appended on every call, success or failure, and (P8) any healing events
+    the executor/LLM gateway accumulated during the call — drained unconditionally, so a retry
+    sequence that ultimately fails still surfaces its `RETRY`/`BREAKER_*` events.
     """
 
     def node(name: str, status: IncidentStatus) -> Callable[[NodeFn], GraphNode]:
@@ -389,6 +409,9 @@ def make_node(
                         out = fn(state, deps)
                     except HarnessError as exc:
                         out = {"last_error": exc.to_state(node=name)}
+                    drained = deps.executor.drain_healing_events() + deps.llm.drain_healing_events()
+                    if drained:
+                        out["healing_events"] = [*out.get("healing_events", []), *drained]
                     out.setdefault("last_error", None)
                     out.setdefault("status", status.value)
                     out["job_sheet"] = [job_sheet_entry(name, out, deps.clock)]

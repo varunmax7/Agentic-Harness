@@ -1,12 +1,12 @@
 """`diagnose` (implementation.md §9.7.3 node contract table).
 
 Reads: alert, evidence, memory_hits, job_sheet. Writes: diagnosis, context_manifests.
-External: the `diagnose` LLM call, through the §9.9.3 context builder.
+External: the `diagnose` LLM call, through the §9.9.3 context builder and P8's repair/
+semantic-validator pipeline.
 
-"Repair exhausted -> escalate" (P8 isn't built; an `LLMError` here just propagates
-as `last_error`) and "UNKNOWN or confidence < min -> escalate" are both already handled by
-`roc/graph/routing.py`'s `after_diagnose` — this node only needs to call the LLM and return
-the result; it never decides to escalate itself.
+"Repair exhausted -> escalate" and "UNKNOWN or confidence < min -> escalate" are both already
+handled by `roc/graph/routing.py`'s `after_diagnose` — this node only needs to call the LLM and
+return the result; it never decides to escalate itself.
 """
 
 from typing import Any
@@ -41,6 +41,21 @@ def _ctx(deps: HarnessDeps) -> RunCtx:
     )
 
 
+def _evidence_refs_exist(known_ids: set[str]) -> Any:
+    """§9.11.4 step 3's semantic validator for `Diagnosis.evidence_refs`: catches the
+    `hallucinated_ref` fault variant, which is syntactically valid JSON that strict parse and
+    Pydantic would otherwise accept outright."""
+
+    def validator(parsed: dict[str, Any]) -> list[str]:
+        refs = parsed.get("evidence_refs")
+        if not isinstance(refs, list):
+            return []
+        unknown = [str(r) for r in refs if str(r) not in known_ids]
+        return [f"evidence_refs references unknown evidence id(s): {unknown}"] if unknown else []
+
+    return validator
+
+
 def diagnose(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     alert = Alert.model_validate(state["alert"])
     # I5: evidence reaches this node as JSON, so validate it before anything reads it.
@@ -69,6 +84,7 @@ def diagnose(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         if deps.run_cfg.llm_mode == "oracle"
         else None
     )
+    known_evidence_ids = {e.evidence_id for e in evidence}
     result = deps.llm.structured(
         "diagnose",
         prompt_version,
@@ -77,10 +93,11 @@ def diagnose(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         oracle_json=oracle_json,
         ctx=_ctx(deps),
         context_manifest=manifest,
+        semantic_validators=[_evidence_refs_exist(known_evidence_ids)],
     )
 
     budget = dict(state.get("budget") or {})
-    budget["llm_calls"] = budget.get("llm_calls", 0) + 1
+    budget["llm_calls"] = budget.get("llm_calls", 0) + result.attempts
     budget["tokens_in"] = budget.get("tokens_in", 0) + result.tokens_in
     budget["tokens_out"] = budget.get("tokens_out", 0) + result.tokens_out
     budget["cost_usd"] = budget.get("cost_usd", 0.0) + result.cost_usd

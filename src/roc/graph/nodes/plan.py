@@ -181,7 +181,7 @@ def plan(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     )
 
     budget = dict(state.get("budget") or {})
-    budget["llm_calls"] = budget.get("llm_calls", 0) + 1
+    budget["llm_calls"] = budget.get("llm_calls", 0) + result.attempts
     budget["tokens_in"] = budget.get("tokens_in", 0) + result.tokens_in
     budget["tokens_out"] = budget.get("tokens_out", 0) + result.tokens_out
     budget["cost_usd"] = budget.get("cost_usd", 0.0) + result.cost_usd
