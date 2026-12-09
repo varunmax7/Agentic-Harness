@@ -2,7 +2,7 @@
 
 ## 1. Setup
 
-- Generated: 2026-12-09T19:07:00.852043+00:00
+- Generated: 2026-12-09T19:27:33.146644+00:00
 - git SHA: 51fe000
 - config_hash: 361c75c8f94817559768a1b1682ac9a2b8e92a614eba9089b85462032a9678f1, 3b2735f5bbe521ba10cdc7e0b15cd96ceded5844fdc6855f3e54eed0ab6bc1ca, 77a653ca724de3e8b375d129b2e7721c29f0cb187e82d9fc1612ec3731cc5ee4, cbde29eaa6bda2f81e8ae2b6f4ade1d219b8b057e870bfa53dca139d0a85bc3e
 - Served model IDs: oracle-primary, oracle-secondary
@@ -65,11 +65,21 @@
 
 ## 8. Prompt v1 vs v2 (cell f30-on, same seeds)
 
-(no prompts run set given; run `roc eval prompts --sets v1,v2` first)
+| prompt set | resolved | diagnosis accuracy | malformed/call | tokens | wall (s) |
+|---|---|---|---|---|---|
+| v1 | 17/20 | 100.0% | 0.000 | 2520 | 4.3 |
+| v2 | 17/20 | 100.0% | 0.000 | 2520 | 3.9 |
+
+McNemar exact p-value (v2 vs v1, n=20): 1.0000
 
 ## 9. Ablation (optional)
 
-(not run)
+| disabled mechanism | resolved | n |
+|---|---|---|
+| no-breaker | 17 | 20 |
+| no-fallback | 17 | 20 |
+| no-repair | 15 | 20 |
+| no-retry | 4 | 20 |
 
 ## 10. Crash-resume (CR1-CR5)
 
