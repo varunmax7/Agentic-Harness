@@ -31,6 +31,24 @@
       "title": "Created At",
       "type": "string"
     },
+    "disable_mechanism": {
+      "anyOf": [
+        {
+          "enum": [
+            "retry",
+            "breaker",
+            "repair",
+            "fallback"
+          ],
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Disable Mechanism"
+    },
     "fault_profile": {
       "title": "Fault Profile",
       "type": "string"

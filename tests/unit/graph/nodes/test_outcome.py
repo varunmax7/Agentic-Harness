@@ -169,6 +169,34 @@ def test_write_report_writes_both_artifacts_and_resolves(deps: HarnessDeps) -> N
     assert json.loads(js.read_text())["incident_id"] == report["incident_id"]
 
 
+def test_write_report_ai_involvement_lists_every_model_actually_served(
+    deps: HarnessDeps,
+) -> None:
+    """§9.15.3's AI incident form asks "Model Used" — the model actually served (which can
+    differ from the one requested, if it fell back) has to be in `ai_involvement`, not just
+    in a separate eval-only query (`roc.eval.matrix._models_served`)."""
+    from roc.harness.audit import emit
+    from roc.harness.context import RunCtx
+
+    ctx = RunCtx(
+        run_id=deps.run_cfg.run_id,
+        thread_id=deps.run_cfg.thread_id,
+        incident_id=deps.run_cfg.incident_id,
+        plan_id="",
+        approval_id="",
+        runbook_id="",
+    )
+    state = _resolved_state(deps)  # oracle mode: already emits its own real llm_called rows
+    emit(deps.conn, "llm_called", {"model_served": "oracle/fallback-vendor"}, "system", ctx)
+    emit(deps.conn, "llm_called", {"model_served": "oracle/fallback-vendor"}, "system", ctx)
+    out = write_report(state, deps)  # type: ignore[arg-type]
+
+    served = out["report"]["ai_involvement"]["models_served"]
+    assert "oracle/fallback-vendor" in served  # a fallback mid-run must show up
+    assert served.count("oracle/fallback-vendor") == 1  # deduplicated, not once per call
+    assert len(served) >= 2  # the real diagnose/plan/report calls served at least one more
+
+
 def test_write_report_closes_the_incidents_row(deps: HarnessDeps) -> None:
     state = _resolved_state(deps)
     deps.conn.execute(

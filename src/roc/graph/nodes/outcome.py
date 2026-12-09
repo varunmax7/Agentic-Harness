@@ -14,6 +14,7 @@ narrative built from the same facts (per its "on error" column).
 """
 
 import json
+import sqlite3
 from collections import Counter
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -187,6 +188,24 @@ def _timeline(state: IncidentState) -> list[TimelineEntry]:
             )
         )
     return entries
+
+
+def _models_served(conn: sqlite3.Connection, run_id: str) -> list[str]:
+    """Every distinct model id that actually answered a call this run (§9.15.3's AI
+    incident form asks "Model Used" — `primary` can silently fall back to `secondary`/
+    `local` mid-run, so the model *requested* isn't always the model *served*). Mirrors
+    `roc.eval.matrix._models_served`'s query; duplicated rather than imported so `roc.graph`
+    doesn't depend on `roc.eval` (I1's module-layering, not just the executor/LLM boundary)."""
+    rows = conn.execute(
+        "SELECT payload_json FROM audit_events WHERE run_id = ? AND event_type = 'llm_called'",
+        (run_id,),
+    ).fetchall()
+    served: list[str] = []
+    for row in rows:
+        model = json.loads(row["payload_json"]).get("model_served")
+        if model and model not in served:
+            served.append(model)
+    return served
 
 
 def _fallback_narrative(
@@ -369,6 +388,7 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
                 "llm_mode": deps.run_cfg.llm_mode,
                 "prompt_set": deps.run_cfg.prompt_set,
                 "prompt_versions": prompt_versions,
+                "models_served": _models_served(deps.conn, deps.run_cfg.run_id),
                 "budget": budget,
                 "human_overrides": (
                     0 if not decision or decision.get("approver", "").endswith("@eval") else 1
