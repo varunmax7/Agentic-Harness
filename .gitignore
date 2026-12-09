@@ -3,6 +3,7 @@ var/
 .venv/
 console/node_modules/
 console/dist/
+console/*.tsbuildinfo
 __pycache__/
 *.pyc
 .mypy_cache/

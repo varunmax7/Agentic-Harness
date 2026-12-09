@@ -196,3 +196,47 @@ def test_startup_sweeps_a_run_left_running_by_a_crash(tmp_path: Path) -> None:
     with TestClient(create_app(var_dir=tmp_path)) as client:
         final = _wait_for_status(client, thread_id, "RESOLVED", "ESCALATED", "FAILED")
     assert final["status"] == "RESOLVED"
+
+
+def test_serves_the_console_spa_and_its_assets_when_dist_exists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """§P10.5: `console/dist`'s `index.html` answers both `/` and any client-side route (a
+    hard refresh on `/incidents/<id>` must not 404), while a real file under `assets/` is
+    served as itself — and `/api/*` is never shadowed by the SPA catch-all."""
+    import roc.api.app as app_module
+
+    dist = tmp_path / "dist"
+    (dist / "assets").mkdir(parents=True)
+    (dist / "index.html").write_text("<html>console shell</html>", encoding="utf-8")
+    (dist / "assets" / "app.js").write_text("console.log('hi')", encoding="utf-8")
+    monkeypatch.setattr(app_module, "CONSOLE_DIST", dist)
+
+    with TestClient(app_module.create_app(var_dir=tmp_path)) as client:
+        root = client.get("/")
+        assert root.status_code == 200
+        assert "console shell" in root.text
+
+        spa_route = client.get("/incidents/thr-does-not-exist")
+        assert spa_route.status_code == 200
+        assert "console shell" in spa_route.text
+
+        asset = client.get("/assets/app.js")
+        assert asset.status_code == 200
+        assert "console.log" in asset.text
+
+        assert client.get("/api/health").json() == {"status": "ok"}
+
+
+def test_api_only_when_console_dist_is_missing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fresh clone before `make console-build` has no `console/dist` — `roc serve` must
+    still answer `/api/*` and simply not register the SPA catch-all (no 500s, no crash)."""
+    import roc.api.app as app_module
+
+    monkeypatch.setattr(app_module, "CONSOLE_DIST", tmp_path / "no-such-dist")
+
+    with TestClient(app_module.create_app(var_dir=tmp_path)) as client:
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/").status_code == 404
