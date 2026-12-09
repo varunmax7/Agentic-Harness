@@ -80,11 +80,13 @@ def _crash_suite_check(crash_junit: Path) -> GateCheck:
     failures = sum(
         1 for tc in testcases if tc.find("failure") is not None or tc.find("error") is not None
     )
-    passed = len(testcases) == CRASH_TESTS_EXPECTED and failures == 0
+    # >=, not ==: later phases add crash cases (P10's recovery-sweep case on top of CR1-CR5),
+    # and more coverage passing must never fail the gate the way a *missing* case should.
+    passed = len(testcases) >= CRASH_TESTS_EXPECTED and failures == 0
     return GateCheck(
         "crash suite",
         passed,
-        f"{len(testcases)} tests, {failures} failures (want {CRASH_TESTS_EXPECTED} tests, 0)",
+        f"{len(testcases)} tests, {failures} failures (want >= {CRASH_TESTS_EXPECTED} tests, 0)",
     )
 
 

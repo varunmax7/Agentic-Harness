@@ -131,6 +131,18 @@ def test_crash_suite_with_failures_fails(tmp_path: Path) -> None:
     assert not by_name["crash suite"].passed
 
 
+def test_crash_suite_with_more_than_the_minimum_passing_tests_still_passes(
+    tmp_path: Path,
+) -> None:
+    """A later phase adding a 6th crash case (P10's recovery-sweep case, on top of
+    CR1-CR5) must never fail the gate the way a *missing* case would - more coverage
+    passing is strictly better, not worse."""
+    records = _passing_run_set([f"S{i:02d}" for i in range(1, 21)])
+    result = evaluate_gate(records, _crash_junit(tmp_path, n_tests=6))
+    by_name = {c.name: c for c in result.checks}
+    assert by_name["crash suite"].passed
+
+
 def test_mean_over_repeats_averages_the_per_repeat_rate(tmp_path: Path) -> None:
     # Repeat 0: 20/20 resolved. Repeat 1: 0/20 resolved. Mean over repeats = 0.5, below 0.85.
     records = []
