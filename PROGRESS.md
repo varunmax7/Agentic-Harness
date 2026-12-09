@@ -272,6 +272,19 @@ isolation (`LongTermMemory.ephemeral`, tested directly) but `roc eval matrix` it
 `doctor --warm-cache`'s download path is exercised manually, not in the fast suite, since it is
 the one place in the project allowed to touch the network.
 
+## P11 — docs, governance, release (branch `main`, after merging `phase-8`/`phase-9`/`phase-10`)
+`phase-10` (which by this point already contained `phase-7`, `phase-8` and `phase-9` merged in,
+per their own sections above) fast-forward merged into `main` with zero conflicts — `main` had
+not advanced past the P4 merge while P5–P10 were built, so this was a pure ancestor
+fast-forward, not a three-way merge. `phase-8`/`phase-9`/`phase-10` tags placed at their
+respective last commits (`903c757`/`ac6e11d`/`d23ec5a`) to match the existing `phase-0..7`
+tagging convention. `make check` (868 passed) and `make test-crash` (6 passed) reconfirmed
+directly on `main` post-merge before starting P11.
+
+| Step | Status | Tests | Commit | Notes |
+|------|--------|-------|--------|-------|
+| P11.1 README | done | fresh-clone test (see Gate P11) | (this commit) | Keyless 5-minute quickstart (`make setup && make demo-oracle`), real-LLM quickstart (`.env` setup, `roc llm ping`), exact evaluation reproduction (seed 42, cells, `roc eval gate` thresholds, prompt A/B, ablation), an honest "what's proven vs. not" section (trace completeness gap, no real-LLM run, no browser click-test of the console), and a troubleshooting table drawn from issues actually hit during P0–P10 |
+| P11.2 Architecture and ADRs | done | `make check` unaffected (docs only) | (this commit) | `docs/architecture.md` rewritten as the `v1.0` snapshot (every component's "built in P<n>", the full invariants table marked enforced/known-gap, a new "Deployment shape" section answering the `127.0.0.1`-only / local-storage question up front). `docs/adr/0001`–`0007`: JSON-only graph state, approval hash-binding + idempotency, the approvals table as source of truth, SimClock, dual JSONL+Phoenix trace export, oracle mode, and healing's fixed layering order — each grounded in the actual code (not aspirational), written from re-reading the modules directly rather than restating implementation.md |
 
 ## Gate results
 - Gate P0 — PASS: `make check` green; `roc doctor` prints PASS/WARN/FAIL table (WARNs expected: Phoenix/Ollama not running, no API keys yet); hook self-test exits 2; `git tag phase-0`.

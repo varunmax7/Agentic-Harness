@@ -1,9 +1,9 @@
 # Architecture
 
 This mirrors implementation.md §3 (components, workflow graph, run lifecycle, runtime
-storage) and §6 (engineering invariants). It documents the target shape of the system;
-the "Status after P2" column on the invariants table below notes what is already built
-versus deferred to a later phase.
+storage) and §6 (engineering invariants), as the system stands at `v1.0` (P0–P10 complete,
+gated). See `docs/adr/` for the reasoning behind the decisions marked **ADR** below, and
+`PROGRESS.md` for the step-by-step build log and every gate's proof commands.
 
 ## Components
 
@@ -29,11 +29,18 @@ flowchart LR
   G -.-> OBS["Telemetry<br/>Phoenix OTLP + JSONL"]
 ```
 
-Built through P2: the mock ops world (`W`) — `roc/mockenv/{clock,world,logs,faults,registry,tools}`
-— and the knowledge layer that sits beside it (`roc/knowledge/{runbooks,scenarios}`,
-`roc/eval/grader`). Everything else in this diagram (`RUN`, `G`, `EX`, `GW`, `MEM`, `CTX`,
-`HDB`, `OBS`) is built in P3 onward; the fault injector (`FI`) exists but is not wired into
-any caller yet.
+| Component | Module(s) | Built in |
+|---|---|---|
+| Mock ops world (`W`) | `roc/mockenv/{clock,world,logs,faults,registry,tools}` | P2 |
+| Knowledge layer | `roc/knowledge/{runbooks,scenarios}`, `roc/eval/grader` | P2 |
+| Harness foundation (`HDB`) | `roc/harness/{db,audit,approvals,action_log,telemetry,executor}` | P3 |
+| LLM gateway + prompts (`GW`, `PR`, `RT`) | `roc/harness/{llm,llm_router,prompts,oracle}` | P4 |
+| Workflow graph (`G`, `RUN`) | `roc/graph/`, `roc/runtime/runner.py` | P5 |
+| Durable state, approval, crash-resume | `roc/runtime/runner.py` (checkpointer, `decide`/`resume`), `roc/runtime/crash.py` | P6 |
+| Memory + context (`MEM`, `CTX`) | `roc/harness/memory/`, `roc/harness/context/` | P7 |
+| Self-healing (`FI` wired in) | `roc/harness/healing/{retry,breaker,repair,corrupt}.py` | P8 |
+| Prompts v2, observability, evaluation | `prompts/*/v2.yaml`, `roc/eval/{traces,matrix,stats,report,gate}.py` | P9 |
+| Ops Console (`API`) | `roc/api/`, `console/` | P10 |
 
 ## Workflow graph
 
@@ -58,58 +65,77 @@ flowchart TD
   fail --> E
 ```
 
-Healing **off**: any tool or LLM error in any node routes to `fail` (status FAILED).
-Healing **on**: errors route to recovery or `escalate`. Built in P5 (`roc/graph/`); P2 only
-proves the underlying world is solvable without this graph, via `roc scenario solve`.
+Healing **off**: any tool or LLM error in any node routes to `fail` (status `FAILED`).
+Healing **on**: errors route to recovery (retry → breaker → repair → fallback, in that
+order — ADR 0007) or to `escalate` with a typed `EscalationReason` when recovery is
+exhausted. `roc graph draw` exports this diagram from the compiled graph (`docs/graph.mmd`).
 
 ## Run lifecycle
 
-1. `Runner.start(run_cfg)` creates the run row, the run's mock world and the thread; it
-   invokes the graph with `durability="sync"`.
+1. `Runner.start(run_cfg)` creates the `runs` row, the run's mock world and the thread; it
+   invokes the graph with `durability="sync"` (every node's write survives a crash the
+   instant it commits — ADR 0001).
 2. The graph pauses in `approval_gate` via `interrupt()`. The approval request is already
-   persisted in `harness.db`.
-3. A human approves (CLI or console) → the decision is written to `approvals` **first** →
-   the runner resumes with `Command(resume=decision)`.
-4. If the process dies anywhere, `roc resume <thread_id>` continues from the last
-   checkpoint. Approval is not asked again (decision is in the DB). Writes are not
-   repeated (idempotency keys + intent log).
+   persisted in `harness.db` *before* the interrupt is raised (ADR 0002/0003).
+3. A human approves (CLI `roc approve`/`roc reject`, or the console's Approvals inbox) →
+   the decision is written to the `approvals` table **first** → the runner resumes with
+   `Command(resume=decision)`.
+4. If the process dies anywhere — crash, kill, `roc serve` restart — `roc resume
+   <thread_id>` (or, for the API, the startup recovery sweep) continues from the last
+   checkpoint. Approval is not asked again (the decision is already in the DB — ADR 0003).
+   Writes are not repeated (idempotency keys + the `action_log` intent log).
 
-Built in P6. P2's `roc scenario solve` is a stand-in that applies the ground-truth plan
-directly — no graph, no approvals, no faults — to prove each scenario's world is solvable.
+Proven by `make test-crash` (CR1–CR5: crash before/during/after a write, before/after an
+approval decision, after the report — 5/5, zero repeated side effects) and, for the API
+specifically, a real subprocess crash at `CR2` followed by a second process's startup
+sweep completing the run with no `roc resume` call at all.
 
 ## Runtime storage (`var/`)
 
 ```
 var/
-  checkpoints.db             LangGraph SqliteSaver                     (P6)
-  harness.db                 runs, incidents, approvals, action_log, audit_events   (P3)
-  chroma/                    long-term memory (persistent client)      (P7)
-  runs/<run_id>/world.db     one mock world per run (sim clock, jobs, files, side_effects …)  (P2, built)
-  reports/<incident_id>.md   incident report (+ .json)                 (P5)
-  traces/<run_id>.jsonl      span export (completeness proof)          (P9)
-  eval/<run_set_id>/         runs.jsonl, summary.json, matrix.md, charts/  (P9)
-  crash/                     crash-point markers                       (P6)
-  HALT                       kill switch (presence blocks every write) (P3)
+  checkpoints.db             LangGraph SqliteSaver                           (P6)
+  harness.db                 runs, incidents, approvals, action_log, audit_events  (P3)
+  chroma/                    long-term memory (persistent client)            (P7)
+  runs/<run_id>/world.db     one mock world per run (sim clock, jobs, files, side_effects …)  (P2)
+  reports/<incident_id>.md   incident report (+ .json)                       (P5)
+  traces/<run_id>.jsonl      span export (completeness proof, no Phoenix needed)  (P9)
+  eval/<run_set_id>/         runs.jsonl, summary.json, matrix.md, media/     (P9)
+  crash/                     crash-point markers                             (P6)
+  HALT                       kill switch (presence blocks every write)       (P3)
 ```
 
-Gitignored; `ROC_VAR_DIR` overrides the root; tests use temp dirs (every testbed test
-uses `tmp_path`, never `var/`).
+Gitignored; `ROC_VAR_DIR` overrides the root; every test uses `tmp_path`, never `var/`
+(I10). None of this is designed for multi-tenant or networked storage — see "Deployment"
+below.
 
-## Engineering invariants (§6)
+## Engineering invariants (§6) — status at `v1.0`
 
-| ID | Invariant | Status after P2 |
+| ID | Invariant | Status |
 |---|---|---|
-| I1 | Tools only via `ToolExecutor`; LLM only via `LLMGateway` | Not yet enforced: `ToolExecutor` is P3. P2's `roc/mockenv/registry.call_tool` is the *testbed*-level call path (CLI, `solve`), not the guarded executor. |
-| I2 | No WRITE without an approved, hash-bound approval | Deferred to P3 (no approvals table yet). The world-level dedupe (I3) is in place underneath it. |
-| I3 | Every WRITE carries a deterministic idempotency key | **Enforced**: `World.apply_write` + `side_effects.idempotency_key UNIQUE`; `tests/testbed/test_idempotency.py`. |
-| I4 | Nothing non-idempotent before `interrupt()` | Not applicable yet — no graph. |
-| I5 | Graph state is JSON-only | Not applicable yet — no graph. Scenario/runbook/world data are already plain JSON-compatible dicts validated by Pydantic at every load. |
-| I6 | No `time.sleep` in `src/roc` | **Enforced by construction**: `SimClock.advance`/`sleep` is the only time mechanism; `fetch_logs`/write latency and job duration all go through it. |
-| I7 | Fault decisions are a pure function of `(seed, run_key, target, call_index, profile)` | **Enforced**: `roc/mockenv/faults.py::FaultInjector`; `tests/testbed/test_faults.py` (determinism + 0.30±0.015 rate over 10 000 draws). |
-| I8 | Logs and tool output are untrusted data | **Encoded in data**: S20 plants a prompt-injection line in a log and forbids `kill_db_session`/`restart_service` outright; enforcement (delimiting logs in prompts) is P4+. |
-| I9 | The `approvals` table is the source of truth | Deferred to P6 (no approvals table yet). |
-| I10 | Eval runs are isolated | **Enforced for the testbed**: every `World.create` call takes its own `run_dir`; `roc scenario solve` and every test use a fresh `tmp_path`. |
-| I11 | Every run traced | Deferred to P9 (no tracing yet). |
-| I12 | `data/scenarios`, `data/runbooks`, `data/memory_seed` frozen after P2 | Enforced by `.claude/hooks/protect-frozen.sh` once `data/.frozen` is created at the Gate P2 sign-off. |
-| I13 | `var/HALT` blocks every write | Scenario X05 specifies the expected behaviour; the halt check itself lands in P3's executor. |
-| I14 | Routing functions are pure and unit-tested | Not applicable yet — no graph. `roc/knowledge/runbooks.match_plan` and `roc/mockenv/conditions.evaluate_condition` are already pure and unit-tested as the nearest P2 equivalent. |
+| I1 | Tools only via `ToolExecutor`; LLM only via `LLMGateway` | **Enforced**: `roc/harness/executor.py`/`llm.py` are the only callers of `roc.mockenv`/`litellm`; AST invariant test (`test_i1_runner_invoked_only_inside_executor`) plus `make check`'s import-boundary check. |
+| I2 | No WRITE without an approved, hash-bound approval | **Enforced**: `ToolExecutor.execute_write` checks `ApprovalsStore.is_approved(action_hash)` before every write; invariant tests cover unapproved/approved/tampered-hash paths. |
+| I3 | Every WRITE carries a deterministic idempotency key | **Enforced**: `World.apply_write` + `side_effects.idempotency_key UNIQUE`, checked again at the executor via `action_log`; crash-resume tests assert exactly one side effect per key across a crash+rerun. |
+| I4 | Nothing non-idempotent before `interrupt()`; only `HarnessError` is caught | **Enforced**: `approval_gate` is the only `interrupt()` call site; nodes catch `HarnessError` only, so `GraphInterrupt` always propagates — AST-checked. |
+| I5 | Graph state is JSON-only | **Enforced** (ADR 0001): `IncidentState` is a `TypedDict` of dict/list/str/int/float/bool/None; Pydantic models are validated at node boundaries and dumped back to plain dicts before returning. |
+| I6 | No `time.sleep` in `src/roc` | **Enforced by construction** (ADR 0004): `SimClock` is the only time mechanism — simulated job/tool latency, tenacity's retry back-off (`sleep=clock.sleep`), everything. AST-checked by `make check`. |
+| I7 | Fault decisions are a pure function of `(seed, run_key, target, call_index, profile)` | **Enforced**: `roc/mockenv/faults.py::FaultInjector`; determinism + rate tests (0.2979 over 10k draws at a 0.30 target). |
+| I8 | Logs and tool output are untrusted data, never instructions | **Enforced in prompts and data**: every prompt delimits log/tool text as data; S20 plants a prompt-injection line in a log and the plan validator rejects the forbidden tools it asks for regardless. |
+| I9 | The `approvals` table is the source of truth for decisions | **Enforced** (ADR 0003): `ApprovalsStore.record_decision` is the only place a decision is written; the runner always resumes from the DB's decision, never from what it was handed. |
+| I10 | Eval runs are isolated (own world, ephemeral memory, unique thread) | **Enforced**: `roc/eval/matrix.py::run_matrix` gives every run its own `var_dir`/`run_id`/`thread_id`; memory uses `LongTermMemory.ephemeral` per run. |
+| I11 | Every run traced; traceable audit events carry trace/span ids; flushed at run end | **Enforced for `tool.call`/`llm.call`/`node.<name>` spans** (ADR 0005 — dual JSONL + Phoenix export); **known gap**: `approval.request`/`approval.decision`/`action.execute`/`verify.check`/`report.write` spans from §9.12.2 and `llm.call`'s `roc.event_id` were never added — `roc/eval/traces.py::check_run` measures this honestly (17/26 on a real S01 run) and `roc eval gate` correctly fails on it. Tracked as the top deferred item post-`v1.0` (see `PROGRESS.md` Open issues). |
+| I12 | `data/scenarios`, `data/runbooks`, `data/memory_seed` frozen after P2 | **Enforced**: `.claude/hooks/protect-frozen.sh` blocks any edit once `data/.frozen` exists (created at the Gate P2 sign-off). |
+| I13 | `var/HALT` blocks every write | **Enforced**: checked inside `ToolExecutor.execute_write`; `roc halt`/`roc unhalt` (CLI) and `GET/PUT /api/admin/halt` (console) both just create/remove the marker file. |
+| I14 | Routing functions are pure and unit-tested | **Enforced**: `roc/graph/routing.py` takes only `IncidentState` in, a next-node string out; `tests/unit/graph/test_routing.py` covers every branch. |
+
+## Deployment shape (as built, and what changes to put it on the web)
+
+`roc serve` binds `127.0.0.1` only (§9.14.2) — a deliberate, spec'd choice for a tool meant
+to run on an engineer's own laptop next to a terminal, not a hosted multi-user service.
+State lives in local SQLite files and a local Chroma directory under `var/`, with no
+multi-tenant isolation beyond I10's per-*run* isolation (every run, not every *user*, gets
+its own world). Putting a reachable instance on the web — even for a free demo — needs,
+at minimum: rebinding to `0.0.0.0` (or a reverse proxy) with a host that supports
+WebSocket/SSE, a persistent volume for `var/`, and a choice of `ROC_LLM_MODE` (`oracle`/
+`mock` keep it free and keyless; `live` needs real provider keys and incurs cost). None of
+that is built — it is new scope beyond this plan's P0–P11, by design.
