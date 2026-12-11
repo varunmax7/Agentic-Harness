@@ -1,6 +1,10 @@
 """Approvals store (implementation.md §9.8.3): the approvals table is the source of truth (I9).
 
 `build_request` is a pure function; everything else talks to harness.db.
+
+Both side-effecting methods run inside their §9.12.2 span (`approval.request`,
+`approval.decision`), carrying the `roc.event_id` of the audit event they emit — which is what
+makes an approval traceable end to end (§9.12.4, I11).
 """
 
 import json
@@ -17,7 +21,7 @@ from roc.domain.ids import (
     new_approval_id,
 )
 from roc.domain.plan import RemediationPlan
-from roc.harness import audit
+from roc.harness import audit, telemetry
 from roc.harness.audit import AuditCtx
 from roc.harness.db import begin_immediate
 from roc.harness.errors import ApprovalNotFound
@@ -84,30 +88,40 @@ class ApprovalsStore:
         Safe to call every time the approval_gate node re-runs (I4/I9): a second call is a no-op.
         """
         action_hashes = [action.action_hash for action in req.actions]
-        with begin_immediate(self.conn):
-            self.conn.execute(
-                "INSERT OR IGNORE INTO approvals "
-                "(approval_id, thread_id, incident_id, plan_id, action_hashes_json, "
-                "request_json, status, requested_at) VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    req.approval_id,
-                    req.thread_id,
-                    req.incident_id,
-                    req.plan_id,
-                    canonical_json(action_hashes),
-                    req.model_dump_json(),
-                    "pending",
-                    req.requested_at.isoformat(),
-                ),
+        event_id = f"approval_requested:{req.approval_id}"
+        with telemetry.span(
+            "approval.request",
+            **{
+                "roc.event_id": event_id,
+                "roc.approval_id": req.approval_id,
+                "roc.plan_id": req.plan_id,
+                "roc.actions": len(req.actions),
+            },
+        ):
+            with begin_immediate(self.conn):
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO approvals "
+                    "(approval_id, thread_id, incident_id, plan_id, action_hashes_json, "
+                    "request_json, status, requested_at) VALUES (?,?,?,?,?,?,?,?)",
+                    (
+                        req.approval_id,
+                        req.thread_id,
+                        req.incident_id,
+                        req.plan_id,
+                        canonical_json(action_hashes),
+                        req.model_dump_json(),
+                        "pending",
+                        req.requested_at.isoformat(),
+                    ),
+                )
+            audit.emit(
+                self.conn,
+                "approval_requested",
+                req.model_dump(mode="json"),
+                "agent",
+                ctx,
+                event_id=event_id,
             )
-        audit.emit(
-            self.conn,
-            "approval_requested",
-            req.model_dump(mode="json"),
-            "agent",
-            ctx,
-            event_id=f"approval_requested:{req.approval_id}",
-        )
 
     def get_decision(self, approval_id: str) -> ApprovalDecision | None:
         """None while pending; the recorded decision once approved or rejected."""
@@ -127,41 +141,65 @@ class ApprovalsStore:
 
     def record_decision(self, decision: ApprovalDecision, ctx: AuditCtx) -> ApprovalDecision:
         """Transition pending → decided exactly once (I9); a later call returns the first one."""
-        with begin_immediate(self.conn):
-            row = self.conn.execute(
-                "SELECT status, approver, comment, decided_at FROM approvals WHERE approval_id = ?",
-                (decision.approval_id,),
-            ).fetchone()
-            if row is None:
-                raise ApprovalNotFound(decision.approval_id)
-            if row["status"] != "pending":
-                return ApprovalDecision(
-                    approval_id=decision.approval_id,
-                    decision=row["status"],
-                    approver=row["approver"],
-                    comment=row["comment"],
-                    decided_at=datetime.fromisoformat(row["decided_at"]),
+        event_id = f"approval_decision:{decision.approval_id}"
+        with telemetry.span(
+            "approval.decision",
+            **{"roc.event_id": event_id, "roc.approval_id": decision.approval_id},
+        ):
+            with begin_immediate(self.conn):
+                row = self.conn.execute(
+                    "SELECT status, approver, comment, decided_at FROM approvals "
+                    "WHERE approval_id = ?",
+                    (decision.approval_id,),
+                ).fetchone()
+                if row is None:
+                    raise ApprovalNotFound(decision.approval_id)
+                if row["status"] != "pending":
+                    # Already decided — by `roc approve` before this resume, or by this very
+                    # call in a process that died before returning. The span still carries the
+                    # event_id of the decision this records, because that is the event it is
+                    # the trace of; nothing new is emitted (I9).
+                    telemetry.annotate(
+                        **{
+                            "roc.decision": row["status"],
+                            "roc.approver": row["approver"],
+                            "roc.replayed": True,
+                        }
+                    )
+                    return ApprovalDecision(
+                        approval_id=decision.approval_id,
+                        decision=row["status"],
+                        approver=row["approver"],
+                        comment=row["comment"],
+                        decided_at=datetime.fromisoformat(row["decided_at"]),
+                    )
+                self.conn.execute(
+                    "UPDATE approvals SET status = ?, decided_at = ?, approver = ?, comment = ? "
+                    "WHERE approval_id = ? AND status = 'pending'",
+                    (
+                        decision.decision,
+                        decision.decided_at.isoformat(),
+                        decision.approver,
+                        decision.comment,
+                        decision.approval_id,
+                    ),
                 )
-            self.conn.execute(
-                "UPDATE approvals SET status = ?, decided_at = ?, approver = ?, comment = ? "
-                "WHERE approval_id = ? AND status = 'pending'",
-                (
-                    decision.decision,
-                    decision.decided_at.isoformat(),
-                    decision.approver,
-                    decision.comment,
-                    decision.approval_id,
-                ),
+            telemetry.annotate(
+                **{
+                    "roc.decision": decision.decision,
+                    "roc.approver": decision.approver,
+                    "roc.replayed": False,
+                }
             )
-        audit.emit(
-            self.conn,
-            "approval_decision",
-            decision.model_dump(mode="json"),
-            f"human:{decision.approver}",
-            ctx,
-            event_id=f"approval_decision:{decision.approval_id}",
-        )
-        return decision
+            audit.emit(
+                self.conn,
+                "approval_decision",
+                decision.model_dump(mode="json"),
+                f"human:{decision.approver}",
+                ctx,
+                event_id=event_id,
+            )
+            return decision
 
     def is_approved(self, approval_id: str, action_hash: str) -> bool:
         """True iff the approval is 'approved' and action_hash is one of its bound hashes."""

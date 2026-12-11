@@ -11,13 +11,11 @@ Repair pipeline (§9.11.4), healing on: strict parse -> deterministic fix (`heal
 errors) -> secondary model once -> :class:`RepairExhausted`. Healing off: strict parse only.
 """
 
-import importlib
 import json
 import sqlite3
 import time
-from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Generic, Literal, Protocol, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 
 import litellm
 from litellm.utils import CustomStreamWrapper  # type: ignore[attr-defined]
@@ -25,7 +23,8 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from roc.config import HealingSpec, ModelsConfig
 from roc.domain.enums import FaultType, HealingEventType
-from roc.domain.ids import canonical_json
+from roc.domain.ids import canonical_json, new_event_id
+from roc.harness import audit, telemetry
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError
 from roc.harness.healing.corrupt import corrupt_llm_content
@@ -33,59 +32,6 @@ from roc.harness.healing.repair import deterministic_fix
 from roc.harness.llm_router import build_router
 from roc.harness.prompts import DEFAULT_PROMPTS_DIR, render_prompt
 from roc.mockenv.faults import NO_FAULT, FaultDecision, FaultInjector
-
-
-class _SpanFn(Protocol):
-    def __call__(self, name: str, **attrs: Any) -> Any: ...
-
-
-class _AuditEmitFn(Protocol):
-    def __call__(
-        self,
-        conn: sqlite3.Connection,
-        event_type: str,
-        payload: dict[str, Any],
-        actor: str,
-        ctx: RunCtx,
-        **kwargs: Any,
-    ) -> None: ...
-
-
-def _load_span() -> _SpanFn:
-    """``roc.harness.telemetry.span`` once P3 lands; a no-op context manager until then.
-    Resolved via ``importlib`` (a string, not a static import) so mypy never has to decide
-    whether the not-yet-written module exists."""
-    try:
-        return importlib.import_module("roc.harness.telemetry").span  # type: ignore[no-any-return]
-    except ImportError:  # pragma: no cover - P3 not landed yet in this worktree
-
-        @contextmanager
-        def _noop_span(name: str, **attrs: Any) -> Any:
-            yield None
-
-        return _noop_span
-
-
-def _load_audit_emit() -> _AuditEmitFn:
-    try:
-        return importlib.import_module("roc.harness.audit").emit  # type: ignore[no-any-return]
-    except ImportError:  # pragma: no cover - P3 not landed yet in this worktree
-
-        def _noop_emit(
-            conn: sqlite3.Connection,
-            event_type: str,
-            payload: dict[str, Any],
-            actor: str,
-            ctx: RunCtx,
-            **kwargs: Any,
-        ) -> None:
-            return None
-
-        return _noop_emit
-
-
-_span: _SpanFn = _load_span()
-_audit_emit: _AuditEmitFn = _load_audit_emit()
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -176,7 +122,15 @@ class LLMGateway:
         return events
 
     def _emit_healing_event(self, event_type: HealingEventType, target: str, detail: str) -> None:
+        """Record a repair/fallback for the node to drain, and mark it on the `llm.call` span.
+
+        §9.12.2: healing is a span event on the relevant span — which is why §9.12.5's
+        screenshot #2 can point at a `REPAIR_REASK` event inside `diagnose`'s `llm.call`.
+        Unlike the executor's tool-side healing this emits no audit row (see PROGRESS.md's
+        open issue on `runs.jsonl`'s repairs/fallbacks counters).
+        """
         self.healing_events.append({"type": event_type.value, "target": target, "detail": detail})
+        telemetry.add_event(event_type.value, target=target, detail=detail)
 
     def count_tokens(self, model: str, text: str) -> int:
         """§9.9.3 step 4: the context builder's token counter.
@@ -308,10 +262,13 @@ class LLMGateway:
         if decision.fault is FaultType.LLM_OUTAGE and fallback_enabled:
             call_kwargs["mock_testing_fallbacks"] = True
 
+        event_id = new_event_id("llm_called")
         span_attrs: dict[str, Any] = {
-            "prompt.id": prompt_id,
-            "prompt.version": version,
-            "prompt.hash": rendered.prompt_hash,
+            "roc.event_id": event_id,
+            "roc.prompt.id": prompt_id,
+            "roc.prompt.version": version,
+            "roc.prompt.hash": rendered.prompt_hash,
+            "roc.model.requested": role,
         }
         if context_manifest is not None:
             # §9.9.3 step 5: the manifest travels with the call it shaped. Span attributes are
@@ -321,69 +278,79 @@ class LLMGateway:
             span_attrs["roc.context.budget_tokens"] = int(context_manifest.get("budget_tokens", 0))
 
         started = time.monotonic()
-        with _span("llm.call", **span_attrs):
+        # One `llm.call` span per logical call, §9.12.2: it spans the completion *and* the
+        # repair ladder (whose steps are span events on it, §9.11.4) and ends right after the
+        # `llm_called` audit event it carries the event_id of — so a repaired or fallen-back
+        # call is one traceable unit, not a span plus three untraced re-asks.
+        with telemetry.span("llm.call", **span_attrs) as call_span:
             response = self._complete(
                 role, messages, call_kwargs, prompt_id=prompt_id, version=version
             )
-        raw_content = self._content_of(prompt_id, version, response)
-        if decision.fault is FaultType.LLM_MALFORMED and decision.variant:
-            raw_content = corrupt_llm_content(raw_content, decision.variant)
+            raw_content = self._content_of(prompt_id, version, response)
+            if decision.fault is FaultType.LLM_MALFORMED and decision.variant:
+                raw_content = corrupt_llm_content(raw_content, decision.variant)
 
-        model_requested = role
-        model_served = str(getattr(response, "model", role))
-        # Tied to the known fault decision, not a model-name comparison: in oracle/mock mode
-        # `model_served` never literally equals the role alias ("oracle-primary" != "primary")
-        # even with no fallback at all, so comparing names would flag every single call.
-        if role == "primary" and decision.fault is FaultType.LLM_OUTAGE:
-            self._emit_healing_event(
-                HealingEventType.FALLBACK,
-                f"llm:{prompt_id}",
-                f"forced primary outage served by {model_served}",
-            )
+            model_requested = role
+            model_served = str(getattr(response, "model", role))
+            # Tied to the known fault decision, not a model-name comparison: in oracle/mock mode
+            # `model_served` never literally equals the role alias ("oracle-primary" != "primary")
+            # even with no fallback at all, so comparing names would flag every single call.
+            fell_back = role == "primary" and decision.fault is FaultType.LLM_OUTAGE
+            if fell_back:
+                self._emit_healing_event(
+                    HealingEventType.FALLBACK,
+                    f"llm:{prompt_id}",
+                    f"forced primary outage served by {model_served}",
+                )
+            call_span.set_attribute("roc.model.served", model_served)
+            call_span.set_attribute("roc.fallback", fell_back)
 
-        tokens_in, tokens_out, cost = _usage_and_cost(response)
-        attempts = 1
-        data, parsed, errors = self._try_parse(raw_content, schema, semantic_validators)
+            tokens_in, tokens_out, cost = _usage_and_cost(response)
+            attempts = 1
+            data, parsed, errors = self._try_parse(raw_content, schema, semantic_validators)
 
-        if data is None and self.healing and self.healing_cfg is not None:
-            data, attempts, tokens_in, tokens_out, cost, errors = self._repair(
-                prompt_id=prompt_id,
-                version=version,
-                schema=schema,
-                messages=messages,
-                call_kwargs=base_kwargs,
-                role=role,
-                errors=errors,
-                tokens_in=tokens_in,
-                tokens_out=tokens_out,
-                cost=cost,
-                attempts=attempts,
-                semantic_validators=semantic_validators,
-            )
+            if data is None and self.healing and self.healing_cfg is not None:
+                data, attempts, tokens_in, tokens_out, cost, errors = self._repair(
+                    prompt_id=prompt_id,
+                    version=version,
+                    schema=schema,
+                    messages=messages,
+                    call_kwargs=base_kwargs,
+                    role=role,
+                    errors=errors,
+                    tokens_in=tokens_in,
+                    tokens_out=tokens_out,
+                    cost=cost,
+                    attempts=attempts,
+                    semantic_validators=semantic_validators,
+                )
 
-        latency_s = time.monotonic() - started
-        if data is None:
-            detail = "; ".join(errors) or "no usable response"
-            if self.healing and self.healing_cfg is not None:
-                raise RepairExhausted(prompt_id, version, detail)
-            raise LLMError(prompt_id, version, detail)
+            latency_s = time.monotonic() - started
+            call_span.set_attribute("roc.repair.steps", attempts - 1)
+            call_span.set_attribute("roc.cost_usd", cost)
+            if data is None:
+                detail = "; ".join(errors) or "no usable response"
+                if self.healing and self.healing_cfg is not None:
+                    raise RepairExhausted(prompt_id, version, detail)
+                raise LLMError(prompt_id, version, detail)
 
-        if self.conn is not None and ctx is not None:
-            _audit_emit(
-                self.conn,
-                "llm_called",
-                {
-                    "prompt_id": prompt_id,
-                    "prompt_version": version,
-                    "prompt_hash": rendered.prompt_hash,
-                    "model_requested": model_requested,
-                    "model_served": model_served,
-                    "attempts": attempts,
-                    "context_manifest": context_manifest,
-                },
-                "agent",
-                ctx,
-            )
+            if self.conn is not None and ctx is not None:
+                audit.emit(
+                    self.conn,
+                    "llm_called",
+                    {
+                        "prompt_id": prompt_id,
+                        "prompt_version": version,
+                        "prompt_hash": rendered.prompt_hash,
+                        "model_requested": model_requested,
+                        "model_served": model_served,
+                        "attempts": attempts,
+                        "context_manifest": context_manifest,
+                    },
+                    "agent",
+                    ctx,
+                    event_id=event_id,
+                )
 
         return StructuredResult[T](
             data=data,

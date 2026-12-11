@@ -300,3 +300,68 @@ def test_escalate_still_escalates_when_the_action_list_is_malformed(deps: Harnes
     assert out["escalation"]["reason"] == EscalationReason.HALTED.value
     assert out["escalation"]["executed_actions"] == []
     assert any("could not be rendered" in q for q in out["escalation"]["open_questions"])
+
+
+# ------------------------------------------------------------------- §9.12.2 spans (I11)
+
+
+def _spans(tmp_path: Any, run_id: str) -> list[dict[str, Any]]:
+    from roc.harness import telemetry
+
+    telemetry.flush()
+    path = tmp_path / "traces" / f"{run_id}.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def _trace_to(tmp_path: Any) -> None:
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+
+
+def test_escalate_stamps_its_event_id_on_the_enclosing_node_span(
+    deps: HarnessDeps, tmp_path: Any
+) -> None:
+    """§9.12.2 makes escalation a span event, so the `escalated` event's `roc.event_id`
+    (traceable=1) rides on the `node.escalate` span the graph wrapper opens."""
+    from roc.harness import telemetry
+
+    _trace_to(tmp_path)
+    state = diagnosed_state(deps)
+    state["last_error"] = {"kind": "PreconditionTimeout", "message": "m", "node": "execute"}
+
+    with telemetry.run_span(deps.run_cfg), telemetry.span("node.escalate"):
+        escalate(state, deps)  # type: ignore[arg-type]
+
+    row = deps.conn.execute(
+        "SELECT event_id FROM audit_events WHERE event_type = 'escalated'"
+    ).fetchone()
+    node_span = next(
+        s for s in _spans(tmp_path, deps.run_cfg.run_id) if s["name"] == "node.escalate"
+    )
+    assert node_span["attributes"]["roc.event_id"] == row["event_id"]
+    assert "ESCALATED" in {ev["name"] for ev in node_span["events"]}
+
+
+def test_report_write_span_carries_the_report_written_event_id(
+    deps: HarnessDeps, tmp_path: Any
+) -> None:
+    from roc.harness import telemetry
+
+    _trace_to(tmp_path)
+    state = _resolved_state(deps)
+
+    with telemetry.run_span(deps.run_cfg):
+        out = write_report(state, deps)  # type: ignore[arg-type]
+
+    row = deps.conn.execute(
+        "SELECT event_id FROM audit_events WHERE event_type = 'report_written'"
+    ).fetchone()
+    report_spans = [s for s in _spans(tmp_path, deps.run_cfg.run_id) if s["name"] == "report.write"]
+    assert len(report_spans) == 1
+    attrs = report_spans[0]["attributes"]
+    assert attrs["roc.event_id"] == row["event_id"]
+    assert attrs["roc.incident_id"] == out["report"]["incident_id"]
+    assert attrs["roc.outcome"] == "RESOLVED"
+    assert attrs["roc.report_path"].endswith(f"{out['report']['incident_id']}.md")

@@ -11,7 +11,7 @@ CLAUDE.md's "no global mutable state" (tracing is inherently process-wide).
 import contextvars
 import json
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 
@@ -30,6 +30,7 @@ _run_ctx: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar
 )
 _tracer: Tracer | None = None
 _provider: TracerProvider | None = None
+_global_provider_set = False
 
 
 class JsonlSpanExporter(SpanExporter):
@@ -69,6 +70,12 @@ def _span_to_dict(sp: ReadableSpan) -> dict[str, Any]:
         "start_time": sp.start_time,
         "end_time": sp.end_time,
         "attributes": dict(sp.attributes or {}),
+        # Healing and escalation are span *events* (§9.12.2), so a JSONL trace that dropped
+        # them would not be the same record Phoenix shows for the same run.
+        "events": [
+            {"name": ev.name, "attributes": dict(ev.attributes or {}), "timestamp": ev.timestamp}
+            for ev in sp.events
+        ],
         "status": sp.status.status_code.name if sp.status is not None else None,
     }
 
@@ -97,8 +104,15 @@ class RunAttributeSpanProcessor(SpanProcessor):
 
 
 def init_tracing(settings: RocSettings, project: str = "roc") -> Tracer:
-    """Build and globally register the tracer provider for `settings.tracing`."""
-    global _tracer, _provider
+    """Build the tracer provider for `settings.tracing` and make it the one `span()` uses.
+
+    Called once per runner invocation, so a process that drives many runs (the eval matrix,
+    80 of them) calls it many times with different traces directories. OpenTelemetry's
+    *global* provider can only be registered once — later calls are refused with a warning —
+    so it is set the first time and skipped after that; `span()` goes through the module
+    tracer, which always points at the provider built here.
+    """
+    global _tracer, _provider, _global_provider_set
 
     if settings.tracing == "off":
         _provider = None
@@ -128,7 +142,9 @@ def init_tracing(settings: RocSettings, project: str = "roc") -> Tracer:
         )
         provider = phoenix_provider
 
-    trace.set_tracer_provider(provider)
+    if not _global_provider_set:
+        trace.set_tracer_provider(provider)
+        _global_provider_set = True
     _provider = provider
     _tracer = provider.get_tracer("roc")
     return _tracer
@@ -143,11 +159,39 @@ def _current_tracer() -> Tracer:
 
 @contextmanager
 def span(name: str, **attrs: Any) -> Iterator[ApiSpan]:
-    """A span, with `attrs` set immediately so they're present even if the body raises."""
+    """A span, with `attrs` set immediately so they're present even if the body raises.
+
+    Attributes whose value is None are skipped: OTel rejects them, and "unset" is what a
+    missing attribute already means (`roc.cell` outside an eval run, for instance).
+    """
     with _current_tracer().start_as_current_span(name) as sp:
         for key, value in attrs.items():
-            sp.set_attribute(key, value)
+            if value is not None:
+                sp.set_attribute(key, value)
         yield sp
+
+
+def annotate(**attrs: Any) -> None:
+    """Set attributes on whatever span is current — for a fact only known mid-span.
+
+    The §9.12.2 carrier for an audit event is sometimes a span the emitting code does not
+    hold (the `escalated` event belongs to its `node.escalate` span), so this is how that
+    span gets its `roc.event_id`. A no-op when nothing is recording.
+    """
+    sp = trace.get_current_span()
+    for key, value in attrs.items():
+        if value is not None:
+            sp.set_attribute(key, value)
+
+
+def add_event(name: str, **attrs: Any) -> None:
+    """Add a span event to the current span (§9.12.2: healing and escalation are span events).
+
+    Swallows every exception: a trace that cannot be written must never take a run down with
+    it — the audit log, not the trace, is the record of what happened.
+    """
+    with suppress(Exception):  # pragma: no cover - tracing must never break a run
+        trace.get_current_span().add_event(name, {k: v for k, v in attrs.items() if v is not None})
 
 
 @contextmanager
@@ -170,6 +214,10 @@ def run_span(run_cfg: Any) -> Iterator[ApiSpan]:
                     "roc.healing": run_cfg.healing,
                     "roc.prompt_set": run_cfg.prompt_set,
                     "roc.seed": run_cfg.seed,
+                    # None outside an eval matrix run; `span()` then leaves it unset, which is
+                    # what §9.12.5's "filter the trace list by roc.cell" wants it to mean.
+                    "roc.cell": run_cfg.cell,
+                    "roc.run_set_id": run_cfg.run_set_id,
                     "session.id": run_cfg.thread_id,
                 },
             ) as sp,

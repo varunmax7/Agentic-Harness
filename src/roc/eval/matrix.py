@@ -243,7 +243,11 @@ def build_run_record(
 
         activity = _healing_activity_counts(conn, run_cfg.run_id)
         models_served = _models_served(conn, run_cfg.run_id)
-        trace_complete = trace_completeness(conn, [run_cfg.run_id]) == 1.0
+        # An eval run traces into its own var dir (I10, `Runner._init_tracing`), so the spans
+        # sit beside the `harness.db` whose audit events they are checked against.
+        trace_complete = (
+            trace_completeness(conn, [run_cfg.run_id], traces_dir=var_dir / "traces") == 1.0
+        )
     finally:
         conn.close()
 

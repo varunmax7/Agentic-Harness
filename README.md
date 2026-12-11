@@ -96,7 +96,7 @@ uv run roc eval gate --run-set rs-repro --oracle
   (healing on, one mechanism disabled per cell).
 - **Gate thresholds**: `roc eval gate` checks `f30-on` resolved rate ≥ 0.85, uplift over
   `f30-off` ≥ 30pp, approval compliance = 1.0, trace completeness = 1.0, forbidden
-  actions = 0, and the crash suite (5/5); `--oracle` swaps the first two for a ≥ 19/20
+  actions = 0, and the crash suite (≥ 5 tests, 0 failures); `--oracle` swaps the first two for a ≥ 19/20
   headline bar and "no run FAILED" (oracle mode removes model-quality variance, so the
   uplift signal isn't meaningful there — see ADR 0006).
 
@@ -109,16 +109,19 @@ common invocations; see the Makefile for the exact commands each one runs.
 verify it. The honest summary:
 
 - **Proven in this environment** (`ROC_LLM_MODE=oracle`, no network): 20/20 scenarios
-  resolve with the correct root cause and runbook; crash-resume is 5/5 with zero repeated
-  side effects; approval compliance is structurally 1.0 (I2 is enforced by the executor,
-  not just measured); `roc audit verify` is clean on every run; the console's golden path
-  (start → approve → `RESOLVED`, and a mid-run crash → restart → the recovery sweep alone
-  finishes it) is verified end to end over real HTTP.
-- **Known gap, honestly measured rather than hidden**: trace completeness is 17/26 on a
-  real run, not the 1.0 `roc eval gate` requires — `approval.*`/`action.execute`/
-  `verify.check`/`report.write` spans from §9.12.2 were never added (only `tool.call`/
-  `llm.call`/`node.<name>` exist). `roc eval gate` correctly fails on this. See ADR 0005
-  and `PROGRESS.md`'s Open issues.
+  resolve with the correct root cause and runbook; crash-resume is 5/5 on CR1-CR5 with
+  zero repeated side effects (7/7 across the whole `make test-crash` suite); approval
+  compliance is structurally 1.0 (I2 is enforced by the executor, not just measured);
+  trace completeness is 1.0 (80/80 runs on the `rs-v1-final-3` evidence matrix — every
+  `traceable=1` audit event has a span carrying its id); `roc audit verify` is clean on
+  every run; the console's golden path (start → approve → `RESOLVED`, and a mid-run crash
+  → restart → the recovery sweep alone finishes it) is verified end to end over real
+  HTTP. `roc eval gate` passes all six checks.
+- **Was a known gap through `v1.0`, closed in `1.0.1`**: trace completeness measured 17/26
+  on a real run because five of §9.12.2's spans had never been added. The gate failed on it
+  rather than hiding it; it is now implemented and gated. See ADR 0008 (and ADR 0005's
+  original "honest cost" note) — the `v1.0` and `1.0.1` evidence run sets are both kept in
+  `docs/evidence/` as the before/after.
 - **Not run here, needs real provider keys**: the real-LLM matrix and prompt A/B
   (`ROC_LLM_MODE=live`) — same constraint as `roc llm ping`. Oracle-mode numbers measure
   the harness, not model quality (ADR 0006).
@@ -135,7 +138,7 @@ verify it. The honest summary:
 | `roc doctor` shows Phoenix/Ollama as WARN | Expected unless you've started them (`docker compose up -d phoenix`, a local Ollama with `qwen2.5:7b-instruct` pulled) — everything else works without either. |
 | A unit test tries to hit the network | It shouldn't — file a bug. `make check` must never need `ROC_LLM_MODE=live`; if you're running something manually, set `ROC_LLM_MODE=oracle` or `mock` and `ROC_EMBEDDINGS=hash`. |
 | `roc llm ping` fails for `primary`/`secondary` | The model ID in `.env` is stale or the key is wrong/missing — providers rotate free-tier model names; re-verify the exact ID with your provider's current docs. |
-| `roc eval gate` fails on trace completeness | Expected right now — see "What's proven" above. Every other check should pass. |
+| `roc eval gate` fails on trace completeness | The run set wasn't traced. Eval runs force `jsonl` tracing on themselves, so this means the spans aren't where the check looks: re-run the matrix (don't hand-edit `runs.jsonl`) and check `var/eval/<run-set>/runs/.../traces/`. |
 | The console shows a blank page or 404s on `/` | Run `make console-build` first — `roc serve` falls back to API-only when `console/dist` doesn't exist yet. |
 | `make console-build` fails on `npm ci` | Needs Node ≥ 20 and a lockfile-respecting `npm`; delete `console/node_modules` and retry if a previous partial install is in a bad state. |
 | A run is stuck `AWAITING_APPROVAL` forever | That's correct, not a bug, for `--approver human` — `roc approvals list --pending` then `roc approve <id> --by <name>` (or use the console's Approvals inbox). |

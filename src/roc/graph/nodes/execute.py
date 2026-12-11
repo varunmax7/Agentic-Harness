@@ -11,7 +11,8 @@ of those into `escalate`.
 `verify` — Reads: the runbook's verification templates, alert, diagnosis. Writes: verification.
 Each condition is observed through a read tool (`roc/graph/observe.py`), never against world
 internals. A read that fails marks that one check failed rather than killing the node, so a
-partially-observable world still produces a verdict.
+partially-observable world still produces a verdict. The verdict is wrapped in a `verify.check`
+span carrying its `verification_completed` event_id (§9.12.2).
 """
 
 from typing import Any
@@ -22,7 +23,7 @@ from roc.domain.plan import PlanStep, RemediationPlan
 from roc.graph.deps import HarnessDeps
 from roc.graph.observe import expand_verification, observe
 from roc.graph.state import IncidentState
-from roc.harness import audit
+from roc.harness import audit, telemetry
 from roc.harness.context import RunCtx
 from roc.harness.errors import HarnessError, NoRunbookMatch, PreconditionTimeout
 from roc.runtime.crash import crash_point
@@ -110,44 +111,52 @@ def verify(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         executed_actions=list(state.get("executed_actions", [])),
     )
 
-    checks: list[VerificationCheck] = []
-    for condition in conditions:
-        try:
-            passed, tool, args, observed = observe(deps.executor, ctx, condition)
-        except HarnessError as exc:
+    # §9.12.2's `verify.check`: one span over the whole verdict — the per-condition reads are
+    # its child `tool.call` spans — carrying the event_id of the `verification_completed`
+    # event it ends with (§9.12.4).
+    with telemetry.span("verify.check", **{"roc.runbook_id": plan.runbook_id}) as verify_span:
+        checks: list[VerificationCheck] = []
+        for condition in conditions:
+            try:
+                passed, tool, args, observed = observe(deps.executor, ctx, condition)
+            except HarnessError as exc:
+                checks.append(
+                    VerificationCheck(
+                        name=str(condition.get("type")),
+                        tool="",
+                        args={},
+                        expected=condition,
+                        observed={"error": str(exc)},
+                        passed=False,
+                    )
+                )
+                continue
             checks.append(
                 VerificationCheck(
                     name=str(condition.get("type")),
-                    tool="",
-                    args={},
+                    tool=tool,
+                    args=args,
                     expected=condition,
-                    observed={"error": str(exc)},
-                    passed=False,
+                    observed=observed,
+                    passed=passed,
                 )
             )
-            continue
-        checks.append(
-            VerificationCheck(
-                name=str(condition.get("type")),
-                tool=tool,
-                args=args,
-                expected=condition,
-                observed=observed,
-                passed=passed,
-            )
-        )
 
-    verification = Verification(
-        passed=bool(checks) and all(c.passed for c in checks), checks=checks
-    )
-    audit.emit(
-        deps.conn,
-        "verification_completed",
-        {"passed": verification.passed, "checks": [c.model_dump(mode="json") for c in checks]},
-        "agent",
-        ctx,
-        event_id=new_event_id("verification_completed", f"{plan.plan_id}-{len(checks)}"),
-    )
+        verification = Verification(
+            passed=bool(checks) and all(c.passed for c in checks), checks=checks
+        )
+        event_id = new_event_id("verification_completed", f"{plan.plan_id}-{len(checks)}")
+        verify_span.set_attribute("roc.event_id", event_id)
+        verify_span.set_attribute("roc.checks", len(checks))
+        verify_span.set_attribute("roc.passed", verification.passed)
+        audit.emit(
+            deps.conn,
+            "verification_completed",
+            {"passed": verification.passed, "checks": [c.model_dump(mode="json") for c in checks]},
+            "agent",
+            ctx,
+            event_id=event_id,
+        )
 
     budget = dict(state.get("budget") or {})
     budget["tool_calls"] = sum(deps.executor.call_counts.values())

@@ -4529,7 +4529,7 @@ wheels = [
 
 [[package]]
 name = "resilient-ops-copilot"
-version = "1.0.0"
+version = "1.0.1"
 source = { editable = "." }
 dependencies = [
     { name = "arize-phoenix-otel" },

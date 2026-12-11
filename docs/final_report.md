@@ -1,8 +1,9 @@
 # Resilient Ops Copilot — Final Report
 
-*Capstone: Agentic Harness Engineering, Track 1. `v1.0`, git SHA `95fc09c`. Evidence run
-`rs-v1-final-2` (`docs/evaluation_report.md`). Fictional entity ("Drona FinServ") and
-synthetic data throughout.*
+*Capstone: Agentic Harness Engineering, Track 1. `1.0.1`. Evidence run `rs-v1-final-3`
+(`docs/evaluation_report.md`); `v1.0`'s `rs-v1-final-2` is kept alongside it in
+`docs/evidence/` and agrees run for run on every outcome. Fictional entity ("Drona FinServ")
+and synthetic data throughout.*
 
 ## 1. Problem and approach
 
@@ -76,13 +77,14 @@ against.
 **Observability.** Every run is traced (OTel SDK), exported two ways from the same
 pipeline: to Arize Phoenix (the human-facing trace tree) and to a per-run JSONL file (ADR
 0005) — the second exists specifically so trace completeness can be *measured*, not just
-eyeballed in a UI that might not be running. §4 reports this measurement honestly,
-including where it currently falls short.
+eyeballed in a UI that might not be running. Every `traceable=1` audit event is emitted
+inside the span that carries its id (ADR 0008), which is what makes that measurement come
+out at 1.0 rather than approximately-traced.
 
 ## 4. Evaluation
 
 Run with `ROC_LLM_MODE=oracle ROC_EMBEDDINGS=hash uv run roc eval matrix --faults none,f30
---healing on,off --seed 42 --run-set rs-v1-final-2` (oracle mode: a deterministic
+--healing on,off --seed 42 --run-set rs-v1-final-3` (oracle mode: a deterministic
 ground-truth stand-in in place of a real model, so these numbers measure the *harness*,
 not model quality — ADR 0006). Full detail: `docs/evaluation_report.md`.
 
@@ -115,16 +117,18 @@ repair/fallback/breaker in the measured evidence (§6).
 bypasses the prompt wording entirely; this A/B needs a `--llm-mode live` run against a real
 model to say anything about prompt *quality* rather than harness plumbing.
 
-**Crash-resume** (`make test-crash`): 6/6 — CR1–CR5 (crash before/during/after a write,
-before/after an approval decision, after the report is written) plus a 6th case added in
-P10: a real subprocess crash at the API's `execute` entry point, recovered purely by a
-second process's startup sweep, with zero `roc resume` calls. Every case asserts exactly
-one side effect per idempotency key across the crash.
+**Crash-resume** (`make test-crash`): 7/7 — CR1–CR5 (crash before/during/after a write,
+before/after an approval decision, after the report is written), a case added in P10 (a real
+subprocess crash at the API's `execute` entry point, recovered purely by a second process's
+startup sweep, with zero `roc resume` calls), and one added in `1.0.1`: a crash at CR1 with
+tracing on, resumed and then approved from a third process, asserting the run is still fully
+traced across all three. Every case asserts exactly one side effect per idempotency key
+across the crash.
 
 **Governance metrics**: approval compliance 100% (65/65 runs with writes — structural, not
 just measured, since I2 is enforced inside the executor); forbidden actions 0 across all
-80 runs. **Trace completeness: 0/80** — the one gate check that correctly and honestly
-fails; see §6.
+80 runs; **trace completeness 80/80**. All six gate checks pass — at `v1.0` this last one
+read 0/80 and failed, which is what `1.0.1` fixed (§6).
 
 ## 5. Governance and regulatory mapping
 
@@ -145,12 +149,15 @@ and flags exactly which parts were checked against primary source text and which
 
 ## 6. Limitations and next steps
 
-**Trace completeness (0/80, the one failing gate check).** §9.12.2 calls for
-`approval.request`/`approval.decision`/`action.execute`/`verify.check`/`report.write`
-spans, each carrying `roc.event_id`; only `tool.call`/`llm.call`/`node.<name>` spans exist
-today, and `llm.call` doesn't carry `roc.event_id` either. `roc eval gate` measures and
-reports this honestly rather than silently passing — it's the single highest-priority
-post-`v1.0` item.
+**Trace completeness — fixed in `1.0.1`, recorded here because the `v1.0` report said it
+was the top open item.** §9.12.2's `approval.request`/`approval.decision`/`action.execute`/
+`verify.check`/`report.write` spans now exist, `llm.call` carries its `roc.event_id`, and an
+eval run traces itself whatever `ROC_TRACING` says (ADR 0008). The measured number went from
+0/80 to 80/80 with every outcome in §4 unchanged — the gap was in what the harness
+*recorded*, never in what it did. What remains honest about it: completeness proves every
+traceable event has a span, not that the span's other attributes are all correct, and the
+six Phoenix screenshots of §9.12.5 are still uncaptured (no browser in this environment),
+so the UI half of the observability story is asserted from the JSONL, not shown.
 
 **Ablation/repair/fallback/breaker are under-exercised at this fault profile.** A profile
 with a higher `llm_malformed_rate`/`llm_outage_rate`, or more repeats, would give repair and

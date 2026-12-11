@@ -27,9 +27,10 @@ Phoenix dependency at all.
   run, independent of whether Phoenix is installed, configured, or even running.
 - Phoenix stays purely additive — turning it on changes nothing about what gets measured,
   only how a human looks at it.
-- The honest cost of this ADR's own proof: running `check_run` against a real oracle S01
-  run currently measures 17/26 traceable events matched, not 1.0 — `approval.request`/
-  `approval.decision`/`action.execute`/`verify.check`/`report.write` spans from §9.12.2
-  were never added (only `tool.call`/`llm.call`/`node.<name>` exist). `roc eval gate`
-  correctly fails on this rather than silently passing; it is the top tracked item for
-  post-`v1.0` work (see `PROGRESS.md`).
+- This ADR's own proof measured 17/26 traceable events matched at `v1.0`, not 1.0: the
+  `approval.request`/`approval.decision`/`action.execute`/`verify.check`/`report.write`
+  spans of §9.12.2 had never been added (only `tool.call`/`llm.call`/`node.<name>`
+  existed), and `llm.call` carried no `roc.event_id`. `roc eval gate` failed on it rather
+  than silently passing, and it stayed the top tracked item through `v1.0`.
+  **Closed in `1.0.1`** — see [0008](0008-every-traceable-event-has-a-span.md); the same
+  check now reports 26/26 on that run and 80/80 runs fully traced on the evidence matrix.

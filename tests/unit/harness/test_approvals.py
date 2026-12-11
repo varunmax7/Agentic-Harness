@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 
 import pytest
@@ -5,6 +6,7 @@ import pytest
 from roc.domain.approval import ApprovalDecision
 from roc.domain.ids import compute_action_hash
 from roc.domain.plan import PlanStep, RemediationPlan
+from roc.domain.run import RunConfig
 from roc.harness.approvals import ApprovalsStore, build_request
 from roc.harness.audit import NullAuditCtx
 from roc.harness.db import connect
@@ -187,3 +189,114 @@ def test_pending_for_returns_latest_pending_then_none_after_decision(conn):
     )
     store.record_decision(decision, ctx)
     assert store.pending_for(req.thread_id) is None
+
+
+# ---------------------------------------------------------------- §9.12.2 spans (I11)
+
+
+def _spans(traces_dir, run_id: str) -> list[dict]:
+    from roc.harness import telemetry
+
+    telemetry.flush()
+    path = traces_dir / f"{run_id}.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def _run_cfg(run_id: str) -> RunConfig:
+    """Enough of a RunConfig for `run_span` — which is what stamps `roc.run_id` on the child
+    spans, and so what decides which `traces/<run_id>.jsonl` they are written to."""
+    return RunConfig(
+        run_id=run_id,
+        thread_id="thr-1",
+        incident_id="INC-1",
+        scenario_id="S01",
+        fault_profile="none",
+        healing=False,
+        prompt_set="v1",
+        approver="auto",
+        seed=1,
+        llm_mode="oracle",
+        config_hash="test",
+        git_sha="test",
+        created_at=datetime.now(UTC),
+    )
+
+
+def test_request_and_decision_spans_carry_their_audit_event_ids(conn, tmp_path):
+    """§9.12.4: the `approval_requested`/`approval_decision` rows are `traceable=1`, so each
+    needs a span carrying the same `roc.event_id` or the run is not fully traced."""
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    store = ApprovalsStore(conn)
+    req = build_request(make_state(), make_plan())
+    ctx = NullAuditCtx(run_id="run-apr", thread_id=req.thread_id, incident_id=req.incident_id)
+
+    with telemetry.run_span(_run_cfg("run-apr")):
+        store.ensure_requested(req, ctx)
+        store.record_decision(
+            ApprovalDecision(
+                approval_id=req.approval_id,
+                decision="approved",
+                approver="alice",
+                decided_at=datetime.now(UTC),
+            ),
+            ctx,
+        )
+
+    spans = {s["name"]: s["attributes"] for s in _spans(tmp_path / "traces", "run-apr")}
+    rows = {
+        row["event_type"]: row["event_id"]
+        for row in conn.execute(
+            "SELECT event_type, event_id FROM audit_events WHERE traceable = 1"
+        ).fetchall()
+    }
+
+    assert spans["approval.request"]["roc.event_id"] == rows["approval_requested"]
+    assert spans["approval.request"]["roc.approval_id"] == req.approval_id
+    assert spans["approval.request"]["roc.actions"] == len(req.actions)
+
+    assert spans["approval.decision"]["roc.event_id"] == rows["approval_decision"]
+    assert spans["approval.decision"]["roc.decision"] == "approved"
+    assert spans["approval.decision"]["roc.approver"] == "alice"
+    assert spans["approval.decision"]["roc.replayed"] is False
+
+
+def test_a_second_decision_is_traced_as_a_replay(conn, tmp_path):
+    """I9: the second call records nothing. Its span still carries the event_id of the
+    decision it returns — and says the decision was already there."""
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    store = ApprovalsStore(conn)
+    req = build_request(make_state(), make_plan())
+    ctx = NullAuditCtx(run_id="run-apr2", thread_id=req.thread_id, incident_id=req.incident_id)
+    store.ensure_requested(req, ctx)
+
+    def decide(approver: str) -> None:
+        store.record_decision(
+            ApprovalDecision(
+                approval_id=req.approval_id,
+                decision="approved",
+                approver=approver,
+                decided_at=datetime.now(UTC),
+            ),
+            ctx,
+        )
+
+    with telemetry.run_span(_run_cfg("run-apr2")):
+        decide("alice")
+        decide("bob")
+
+    decision_spans = [
+        s for s in _spans(tmp_path / "traces", "run-apr2") if s["name"] == "approval.decision"
+    ]
+    assert [s["attributes"]["roc.replayed"] for s in decision_spans] == [False, True]
+    assert {s["attributes"]["roc.approver"] for s in decision_spans} == {"alice"}
+    assert len({s["attributes"]["roc.event_id"] for s in decision_spans}) == 1
+    decisions = conn.execute(
+        "SELECT COUNT(*) c FROM audit_events WHERE event_type = 'approval_decision'"
+    ).fetchone()["c"]
+    assert decisions == 1

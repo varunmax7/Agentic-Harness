@@ -3,7 +3,8 @@
 I1: this is the only module through which tools are called anywhere in roc. Every call —
 read, write, or notify — gets one `tool.call` span (wrapping one `tool.attempt` span per
 attempt) and one `tool_called` audit event on success. Writes are additionally gated by
-approval binding and tracked in the action log for idempotent replay.
+approval binding, wrapped in an `action.execute` span (§9.12.2) carrying the event_id of the
+traceable audit event the attempt emits, and tracked in the action log for idempotent replay.
 
 Self-healing (P8, §9.11.1's "tool" layer): per attempt, `self.fault_injector.decide_tool` (§9.6)
 may inject a fault; retryable faults (`ToolTimeout`/`ToolUnavailable`/`ToolRateLimited`/
@@ -125,14 +126,7 @@ class ToolExecutor:
         self, event_type: HealingEventType, target: str, detail: str, ctx: RunCtx | None = None
     ) -> None:
         self.healing_events.append({"type": event_type.value, "target": target, "detail": detail})
-        try:
-            from opentelemetry import trace
-
-            trace.get_current_span().add_event(
-                event_type.value, {"target": target, "detail": detail}
-            )
-        except Exception:  # pragma: no cover - tracing must never break a run
-            pass
+        telemetry.add_event(event_type.value, target=target, detail=detail)
         if ctx is not None:
             with suppress(Exception):  # pragma: no cover - audit must never break a run
                 audit.emit(
@@ -343,21 +337,93 @@ class ToolExecutor:
         action_hash = compute_action_hash(
             ctx.incident_id, ctx.plan_id, step.index, step.tool, step.args
         )
-        if not self.approvals.is_approved(ctx.approval_id, action_hash):
-            audit.emit(
-                self.conn,
-                "write_blocked_unapproved",
-                {"tool": step.tool, "step_index": step.index, "action_hash": action_hash},
-                "agent",
-                ctx,
-            )
-            raise UnapprovedWrite(step.tool)
-
-        self.runbooks.assert_step_allowed(ctx.runbook_id, step, ctx.state)
+        # Pure, and needed as a span attribute before the approval gate can refuse the write.
         key = compute_idempotency_key(ctx.plan_id, step.index, action_hash)
 
-        existing = self.action_log.get(key)
-        if existing is not None and existing.status == "succeeded":
+        # §9.12.2's `action.execute`: one span per attempted write, carrying the event_id of
+        # whichever traceable audit event this attempt ends up emitting — blocked, failed or
+        # succeeded. A replay emits none (the first attempt already did) and says so instead.
+        with telemetry.span(
+            "action.execute",
+            **{
+                "roc.tool": step.tool,
+                "roc.step_index": step.index,
+                "roc.idempotency_key": key,
+                "roc.replayed": False,
+            },
+        ) as action_span:
+            if not self.approvals.is_approved(ctx.approval_id, action_hash):
+                blocked_event_id = new_event_id("write_blocked_unapproved")
+                action_span.set_attribute("roc.event_id", blocked_event_id)
+                audit.emit(
+                    self.conn,
+                    "write_blocked_unapproved",
+                    {"tool": step.tool, "step_index": step.index, "action_hash": action_hash},
+                    "agent",
+                    ctx,
+                    event_id=blocked_event_id,
+                )
+                raise UnapprovedWrite(step.tool)
+
+            self.runbooks.assert_step_allowed(ctx.runbook_id, step, ctx.state)
+
+            existing = self.action_log.get(key)
+            if existing is not None and existing.status == "succeeded":
+                action_span.set_attribute("roc.replayed", True)
+                return ExecutedAction(
+                    step_index=step.index,
+                    tool=step.tool,
+                    args=step.args,
+                    idempotency_key=key,
+                    approval_id=ctx.approval_id,
+                    ok=True,
+                    replayed=True,
+                    attempts=existing.attempts,
+                    result=existing.result or {},
+                )
+
+            validated = self._validate_args(spec, step.args)
+            self.action_log.start(key, ctx.approval_id, step.tool, step.args)
+            audit.emit(
+                self.conn,
+                "action_started",
+                {"tool": step.tool, "idempotency_key": key},
+                "agent",
+                ctx,
+                event_id=f"action_started:{key}",
+            )
+            try:
+                result_dict = self._call(
+                    spec,
+                    {**validated.model_dump(mode="json"), "idempotency_key": key},
+                    ctx,
+                    required=True,
+                )
+            except Exception as exc:
+                self.action_log.finish(key, False, {"error": str(exc)})
+                action_span.set_attribute("roc.event_id", f"action_failed:{key}")
+                audit.emit(
+                    self.conn,
+                    "action_failed",
+                    {"tool": step.tool, "idempotency_key": key, "error": str(exc)},
+                    "agent",
+                    ctx,
+                    event_id=f"action_failed:{key}",
+                )
+                raise
+
+            crash_point("CR3", thread_id=ctx.thread_id, var_dir=self.var_dir)
+            self.action_log.finish(key, True, result_dict)
+            action_span.set_attribute("roc.event_id", f"action_succeeded:{key}")
+            action_span.set_attribute("roc.replayed", bool(result_dict.get("replayed", False)))
+            audit.emit(
+                self.conn,
+                "action_succeeded",
+                {"tool": step.tool, "idempotency_key": key, "result": result_dict},
+                "agent",
+                ctx,
+                event_id=f"action_succeeded:{key}",
+            )
             return ExecutedAction(
                 step_index=step.index,
                 tool=step.tool,
@@ -365,58 +431,7 @@ class ToolExecutor:
                 idempotency_key=key,
                 approval_id=ctx.approval_id,
                 ok=True,
-                replayed=True,
-                attempts=existing.attempts,
-                result=existing.result or {},
+                replayed=bool(result_dict.get("replayed", False)),
+                attempts=self.last_call_attempts,
+                result=result_dict,
             )
-
-        validated = self._validate_args(spec, step.args)
-        self.action_log.start(key, ctx.approval_id, step.tool, step.args)
-        audit.emit(
-            self.conn,
-            "action_started",
-            {"tool": step.tool, "idempotency_key": key},
-            "agent",
-            ctx,
-            event_id=f"action_started:{key}",
-        )
-        try:
-            result_dict = self._call(
-                spec,
-                {**validated.model_dump(mode="json"), "idempotency_key": key},
-                ctx,
-                required=True,
-            )
-        except Exception as exc:
-            self.action_log.finish(key, False, {"error": str(exc)})
-            audit.emit(
-                self.conn,
-                "action_failed",
-                {"tool": step.tool, "idempotency_key": key, "error": str(exc)},
-                "agent",
-                ctx,
-                event_id=f"action_failed:{key}",
-            )
-            raise
-
-        crash_point("CR3", thread_id=ctx.thread_id, var_dir=self.var_dir)
-        self.action_log.finish(key, True, result_dict)
-        audit.emit(
-            self.conn,
-            "action_succeeded",
-            {"tool": step.tool, "idempotency_key": key, "result": result_dict},
-            "agent",
-            ctx,
-            event_id=f"action_succeeded:{key}",
-        )
-        return ExecutedAction(
-            step_index=step.index,
-            tool=step.tool,
-            args=step.args,
-            idempotency_key=key,
-            approval_id=ctx.approval_id,
-            ok=True,
-            replayed=bool(result_dict.get("replayed", False)),
-            attempts=self.last_call_attempts,
-            result=result_dict,
-        )

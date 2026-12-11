@@ -209,3 +209,71 @@ def test_on_node_callback_fires_for_every_node_in_order(tmp_path: Path) -> None:
     assert seen[-1] == "write_report"
     assert "approval_gate" in seen
     assert "execute" in seen
+
+
+# --------------------------------------------------------- tracing per invocation (§9.12.1)
+
+
+def test_an_eval_run_is_traced_even_when_tracing_is_off(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A run set is the evidence `roc eval gate`'s trace-completeness criterion is computed
+    from (§9.13.4), so `ROC_TRACING=off` is upgraded to `jsonl` for a run carrying a
+    `run_set_id` — and left alone for an interactive run."""
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+    monkeypatch.setenv("ROC_TRACING", "off")
+
+    interactive = run_scenario("S01", approver="auto", llm_mode="oracle", var_dir=tmp_path)
+    assert not (tmp_path / "traces").exists(), "ROC_TRACING=off is honoured for a real run"
+
+    evaluated = run_scenario(
+        "S01",
+        approver="auto",
+        llm_mode="oracle",
+        run_set_id="rs-matrix-20261211-0000",
+        cell="f0-on",
+        var_dir=tmp_path,
+    )
+    assert (tmp_path / "traces" / f"{evaluated.run_cfg.run_id}.jsonl").exists()
+    assert not (tmp_path / "traces" / f"{interactive.run_cfg.run_id}.jsonl").exists()
+
+    from roc.eval.traces import check_run
+
+    conn = connect(tmp_path / "harness.db")
+    try:
+        check = check_run(conn, evaluated.run_cfg.run_id, traces_dir=tmp_path / "traces")
+    finally:
+        conn.close()
+    assert check.fully_traced, check.missing_event_ids
+
+
+def test_the_decision_recorded_before_a_resume_is_traced_into_the_runs_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`decide` records the decision before the graph resumes (I9), so without a root span of
+    its own that `approval_decision` event would have no span carrying its id (§9.12.4)."""
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+    monkeypatch.setenv("ROC_TRACING", "jsonl")
+
+    paused = run_scenario("S01", approver="human", llm_mode="oracle", var_dir=tmp_path)
+    conn = connect(tmp_path / "harness.db")
+    try:
+        approval_id = conn.execute(
+            "SELECT approval_id FROM approvals WHERE thread_id = ?", (paused.thread_id,)
+        ).fetchone()["approval_id"]
+    finally:
+        conn.close()
+
+    result = decide_approval(
+        approval_id, "approved", approver="tester@example.com", var_dir=tmp_path
+    )
+    assert result.status is RunStatus.RESOLVED
+
+    from roc.eval.traces import check_run
+
+    conn = connect(tmp_path / "harness.db")
+    try:
+        check = check_run(conn, result.run_cfg.run_id, traces_dir=tmp_path / "traces")
+    finally:
+        conn.close()
+    assert check.fully_traced, check.missing_event_ids

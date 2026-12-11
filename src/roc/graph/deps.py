@@ -394,9 +394,11 @@ def make_node(
 ) -> Callable[[str, IncidentStatus], Callable[[NodeFn], GraphNode]]:
     """Returns the `node(name, status)` decorator (§9.7.3), closed over one `HarnessDeps`.
 
-    Every decorated node gets: one `node.<name>` span, a pre-flight status-transition check
-    and budget check, `HarnessError` turned into `last_error` (I4 — `GraphInterrupt` is not a
-    `HarnessError`, so `interrupt()` inside a node still propagates and is never caught here),
+    Every decorated node gets: one `node.<name>` span (§9.12.2: `roc.node`, `roc.status` and
+    the budget counters, set once the node's update is known), a pre-flight status-transition
+    check and budget check, `HarnessError` turned into `last_error` (I4 — `GraphInterrupt` is
+    not a `HarnessError`, so `interrupt()` inside a node still propagates and is never caught
+    here, which is also why the span attributes below are only set on a node that *returns*),
     a job-sheet entry appended on every call, success or failure, and (P8) any healing events
     the executor/LLM gateway accumulated during the call — drained unconditionally, so a retry
     sequence that ultimately fails still surfaces its `RETRY`/`BREAKER_*` events.
@@ -405,7 +407,7 @@ def make_node(
     def node(name: str, status: IncidentStatus) -> Callable[[NodeFn], GraphNode]:
         def deco(fn: NodeFn) -> GraphNode:
             def run(state: IncidentState) -> dict[str, Any]:
-                with span(f"node.{name}", **{"roc.node": name}):
+                with span(f"node.{name}", **{"roc.node": name}) as node_span:
                     assert_transition(state.get("status", IncidentStatus.OPEN.value), status)
                     try:
                         deps.budget.check(state)
@@ -418,6 +420,14 @@ def make_node(
                     out.setdefault("last_error", None)
                     out.setdefault("status", status.value)
                     out["job_sheet"] = [job_sheet_entry(name, out, deps.clock)]
+                    budget = out.get("budget") or state.get("budget") or {}
+                    node_span.set_attribute("roc.status", str(out["status"]))
+                    node_span.set_attribute(
+                        "roc.budget.tool_calls", int(budget.get("tool_calls", 0))
+                    )
+                    node_span.set_attribute("roc.budget.llm_calls", int(budget.get("llm_calls", 0)))
+                    if out["last_error"] is not None:
+                        node_span.set_attribute("roc.error.kind", str(out["last_error"]["kind"]))
                     return out
 
             return run

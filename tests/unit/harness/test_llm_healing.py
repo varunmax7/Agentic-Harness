@@ -148,3 +148,69 @@ def test_llm_outage_raises_when_healing_off() -> None:
     # which the gateway wraps into a HarnessError so routing's "any error -> fail" can see it.
     with pytest.raises(LLMError):
         gw.structured("diagnose", "v1", DIAGNOSE_VARS, Diagnosis, oracle_json=GOOD_DIAGNOSIS)
+
+
+# ---- §9.12.2: healing shows up on the `llm.call` span, not just in the drained events ----
+
+
+def _llm_call_span(tmp_path: Any) -> dict[str, Any]:
+    """The one `llm.call` span of a gateway-only test.
+
+    `unknown.jsonl`, because the file a span is written to comes from the `roc.run_id` that
+    `run_span` stamps (§9.12.1) and these tests drive the gateway directly, with no run.
+    """
+    import json
+
+    from roc.harness import telemetry
+
+    telemetry.flush()
+    lines = (tmp_path / "traces" / "unknown.jsonl").read_text().splitlines()
+    spans = [json.loads(line) for line in lines if line.strip()]
+    return next(s for s in spans if s["name"] == "llm.call")
+
+
+def _trace_to(tmp_path: Any) -> None:
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+
+
+def test_a_repaired_call_records_its_reasks_on_the_llm_call_span(tmp_path: Any) -> None:
+    """§9.12.5's screenshot #2 points at a `REPAIR_REASK` event inside `diagnose`'s
+    `llm.call`, and `roc.repair.steps` counts the ladder's extra attempts."""
+    _trace_to(tmp_path)
+    gw = LLMGateway(
+        llm_mode="oracle",
+        healing=True,
+        healing_cfg=HEALING_ON,
+        fault_injector=ScriptedLLMFaultInjector(
+            [FaultDecision(fault=FaultType.LLM_MALFORMED, variant="prose_wrapped_truncated")]
+        ),
+        run_key="S01|r0",
+    )
+    result = gw.structured("diagnose", "v1", DIAGNOSE_VARS, Diagnosis, oracle_json=GOOD_DIAGNOSIS)
+
+    span = _llm_call_span(tmp_path)
+    assert span["attributes"]["roc.repair.steps"] == result.attempts - 1 >= 1
+    assert span["attributes"]["roc.fallback"] is False
+    assert "REPAIR_REASK" in {ev["name"] for ev in span["events"]}
+
+
+def test_a_fallen_back_call_is_marked_on_the_llm_call_span(tmp_path: Any) -> None:
+    """§9.12.5's screenshot #3: requested primary, served something else."""
+    _trace_to(tmp_path)
+    gw = LLMGateway(
+        llm_mode="oracle",
+        healing=True,
+        healing_cfg=HEALING_ON,
+        fault_injector=ScriptedLLMFaultInjector([FaultDecision(fault=FaultType.LLM_OUTAGE)]),
+        run_key="S01|r0",
+    )
+    result = gw.structured("diagnose", "v1", DIAGNOSE_VARS, Diagnosis, oracle_json=GOOD_DIAGNOSIS)
+
+    span = _llm_call_span(tmp_path)
+    assert span["attributes"]["roc.fallback"] is True
+    assert span["attributes"]["roc.model.requested"] == "primary"
+    assert span["attributes"]["roc.model.served"] == result.model_served != "primary"
+    assert "FALLBACK" in {ev["name"] for ev in span["events"]}

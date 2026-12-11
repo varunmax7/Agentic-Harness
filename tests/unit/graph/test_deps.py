@@ -186,6 +186,46 @@ def test_node_wrapper_budget_exceeded_becomes_last_error() -> None:
     assert out["last_error"]["kind"] == "BudgetExceeded"
 
 
+def test_node_wrapper_records_status_and_budget_on_the_node_span(tmp_path: Path) -> None:
+    """§9.12.2's `node.<name>` row: `roc.node`, `roc.status` and the budget counters — and the
+    error kind when the node turned a `HarnessError` into `last_error`."""
+    import json
+
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    node = make_node(_fake_deps())
+
+    @node("diagnose", IncidentStatus.DIAGNOSING)
+    def diagnose(state: IncidentState, deps: Any) -> dict[str, Any]:
+        return {"budget": {"llm_calls": 1, "tool_calls": 3}}
+
+    @node("plan", IncidentStatus.PLANNING)
+    def plan(state: IncidentState, deps: Any) -> dict[str, Any]:
+        raise HarnessError("boom")
+
+    run_cfg = _run_cfg()
+    with telemetry.run_span(run_cfg):
+        diagnose({"status": IncidentStatus.TRIAGING.value, "budget": {}})
+        plan({"status": IncidentStatus.DIAGNOSING.value, "budget": {"tool_calls": 2}})
+    telemetry.flush()
+
+    lines = (tmp_path / "traces" / f"{run_cfg.run_id}.jsonl").read_text().splitlines()
+    spans = {
+        s["name"]: s["attributes"] for s in (json.loads(line) for line in lines if line.strip())
+    }
+    assert spans["node.diagnose"]["roc.node"] == "diagnose"
+    assert spans["node.diagnose"]["roc.status"] == IncidentStatus.DIAGNOSING.value
+    assert spans["node.diagnose"]["roc.budget.llm_calls"] == 1
+    assert spans["node.diagnose"]["roc.budget.tool_calls"] == 3
+    assert "roc.error.kind" not in spans["node.diagnose"]
+    # The failing node reports no budget of its own, so the counters fall back to the state it
+    # was handed — the node span should never claim a run used fewer calls than it had.
+    assert spans["node.plan"]["roc.budget.tool_calls"] == 2
+    assert spans["node.plan"]["roc.error.kind"] == "HarnessError"
+
+
 def test_node_wrapper_lets_graph_interrupt_propagate() -> None:
     class FakeGraphInterrupt(Exception):
         pass

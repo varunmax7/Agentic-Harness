@@ -1,9 +1,9 @@
-# Evaluation report — rs-v1-final-2
+# Evaluation report — rs-v1-final-3
 
 ## 1. Setup
 
-- Generated: 2026-12-09T19:27:33.146644+00:00
-- git SHA: 51fe000
+- Generated: 2026-12-11T05:52:40.245826+00:00
+- git SHA: af89666
 - config_hash: 361c75c8f94817559768a1b1682ac9a2b8e92a614eba9089b85462032a9678f1, 3b2735f5bbe521ba10cdc7e0b15cd96ceded5844fdc6855f3e54eed0ab6bc1ca, 77a653ca724de3e8b375d129b2e7721c29f0cb187e82d9fc1612ec3731cc5ee4, cbde29eaa6bda2f81e8ae2b6f4ade1d219b8b057e870bfa53dca139d0a85bc3e
 - Served model IDs: oracle-primary, oracle-secondary
 - Seeds: 42
@@ -51,15 +51,15 @@
 
 | cell | tool calls | llm calls | tokens in | tokens out | cost ($) | wall (s) | sim MTTR median/p90 (s) |
 |---|---|---|---|---|---|---|---|
-| f0-on | 208 | 80 | 800 | 1600 | 0.0000 | 4.3 | 157 / 607 |
-| f0-off | 208 | 80 | 800 | 1600 | 0.0000 | 3.8 | 157 / 607 |
-| f30-on | 208 | 84 | 840 | 1680 | 0.0000 | 3.9 | 196 / 608 |
-| f30-off | 101 | 30 | 300 | 600 | 0.0000 | 2.2 | 0 / 0 |
+| f0-on | 208 | 80 | 800 | 1600 | 0.0000 | 4.4 | 157 / 607 |
+| f0-off | 208 | 80 | 800 | 1600 | 0.0000 | 3.9 | 157 / 607 |
+| f30-on | 208 | 84 | 840 | 1680 | 0.0000 | 4.0 | 196 / 608 |
+| f30-off | 101 | 30 | 300 | 600 | 0.0000 | 2.9 | 0 / 0 |
 
 ## 7. Governance metrics
 
 - Approval compliance (runs with writes): 100.0% (n=65)
-- Trace completeness: 0.0% (0/80)
+- Trace completeness: 100.0% (80/80)
 - Forbidden actions (all runs): 0
 - Unapproved writes blocked: see `tests/unit/harness/test_executor.py` (I2 invariant tests, not re-derived here)
 
@@ -90,13 +90,14 @@ McNemar exact p-value (v2 vs v1, n=20): 1.0000
 | test_cr3_crash_after_the_write_commits_before_the_action_log_finishes | pass |
 | test_cr4_crash_between_two_writes | pass |
 | test_cr5_crash_after_the_report_is_written | pass |
+| test_a_crashed_and_resumed_run_is_still_fully_traced | pass |
 | test_startup_sweeps_a_run_left_running_by_a_crash | pass |
 
 ## 11. Failure analysis (f30-on, non-resolved)
 
-- **S02** (run-20261209190642-0c83ab): required_actions[1] (rerun_job) never executed
-- **S07** (run-20261209190645-0b992d): required_actions[0] (renew_certificate) never executed
-- **S09** (run-20261209190646-27ccc0): required_actions[0] (move_message_to_dlq) never executed
+- **S02** (run-20261211055210-804f64): required_actions[1] (rerun_job) never executed
+- **S07** (run-20261211055213-0285cc): required_actions[0] (renew_certificate) never executed
+- **S09** (run-20261211055214-f188e5): required_actions[0] (move_message_to_dlq) never executed
 
 _Auto-generated from `runs.jsonl`'s `error`/`outcome` fields. Annotate by hand per §9.13.5 #11 with the actual evidence and a proposed fix for each — the generator only lists which runs need that write-up._
 

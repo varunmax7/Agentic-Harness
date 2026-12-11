@@ -6,7 +6,33 @@ queryable record — §9.12.3) and an OTel trace exported to Phoenix (mode `phoe
 `var/traces/<run_id>.jsonl` (mode `jsonl`, always on alongside `phoenix`). `roc/eval/traces.py`
 cross-checks the two: a run is **fully traced** iff its final invocation's `incident.run` root
 span exists and has ended, and every `traceable=1` audit event has a matching span carrying the
-same `roc.event_id`. The eval gate (§9.13.4) requires `trace_completeness = 1.0`.
+same `roc.event_id`. The eval gate (§9.13.4) requires `trace_completeness = 1.0`, and the
+`rs-v1-final-3` evidence run meets it on all 80 runs.
+
+## Which span carries which audit event
+
+The join key is `roc.event_id` — one span attribute, set on the span the event is emitted
+inside, which then ends right away (§9.12.4). The ten `traceable=1` event types of §9.12.3 map
+onto spans like this:
+
+| Traceable audit event | Span carrying its `roc.event_id` |
+|---|---|
+| `tool_called` | `tool.call` (wrapping one `tool.attempt` per attempt) |
+| `llm_called` | `llm.call` — the whole logical call, repair ladder and fallback included |
+| `approval_requested` | `approval.request` |
+| `approval_decision` | `approval.decision` (`roc.replayed` when the decision was already recorded) |
+| `write_blocked_unapproved`, `action_failed`, `action_succeeded` | `action.execute` — one span per attempted write, stamped with the event that attempt actually emitted |
+| `verification_completed` | `verify.check` (the per-condition reads are its child `tool.call` spans) |
+| `report_written` | `report.write` |
+| `escalated` | `node.escalate` — §9.12.2 makes escalation a span *event*, so the enclosing node span carries the id (`telemetry.annotate`) |
+
+Healing is a span event rather than a span: `RETRY`/`BREAKER_*`/`DEGRADED` on the tool spans,
+`REPAIR_REASK`/`REPAIR_SECONDARY`/`FALLBACK` on `llm.call`. The JSONL export includes span
+events, so all of that is readable offline and not only in the Phoenix UI.
+
+A write that replays after a crash emits no new audit event (the first attempt's
+`action_succeeded` is already in the chain), so its `action.execute` span carries no event id —
+`traces.py` requires spans ⊇ events, not the reverse.
 
 ## Running Phoenix locally
 
@@ -19,6 +45,14 @@ UI at <http://localhost:6006>. Set `ROC_TRACING=phoenix` (see `.env.example`) be
 `roc run`/`roc eval matrix` to export there; eval runs use the `resilient-ops-copilot-eval`
 project (`observability.eval_project` in `config/harness.yaml`), interactive runs use
 `resilient-ops-copilot`.
+
+**Eval runs are always traced.** A run carrying a `run_set_id` upgrades `ROC_TRACING=off` to
+`jsonl` and writes its spans into its own run directory
+(`var/eval/<run-set>/runs/<scenario>/<cell>/<prompts>/<repeat>/traces/<run_id>.jsonl`), beside
+the `harness.db` and `world.db` for that run (I10). The reason is that a run set is the evidence
+`roc eval gate`'s trace-completeness criterion is computed from: an untraced run set would
+report 0 rather than fail loudly. Interactive runs honour `ROC_TRACING=off` exactly and, when
+tracing is on, write to the shared `var/traces/`.
 
 ## Screenshot checklist (§9.12.5)
 
@@ -45,11 +79,11 @@ Each is one proof point for the evaluation report's observability section.
 Each screenshot belongs under `docs/media/` once captured against a real run set (P9.6/P11.5);
 none is faked or described from a run that didn't happen.
 
-## What `traces.py` actually checks, and what it can't check yet
+## What `traces.py` actually checks
 
 `check_run`/`trace_completeness` read `harness.db`'s `audit_events` (filtered to the run and
-`traceable=1`) and `var/traces/<run_id>.jsonl` (one JSON line per finished span, written by
-`JsonlSpanExporter`). They do **not** talk to Phoenix — the jsonl file is the same data Phoenix
+`traceable=1`) and `<var dir>/traces/<run_id>.jsonl` (one JSON line per finished span, written
+by `JsonlSpanExporter`). They do **not** talk to Phoenix — the jsonl file is the same data Phoenix
 would otherwise receive, written locally so completeness can be checked without a running
 Phoenix instance and without a network call in unit tests. The screenshots above are a human
 proof that the *same* data looks right in the Phoenix UI; `trace_completeness` is the automated

@@ -45,7 +45,9 @@ def _roc(*args: str, var_dir: Path, **extra: str) -> subprocess.CompletedProcess
     )
 
 
-def _crash_run(scenario: str, crash_at: str, var_dir: Path, *, approver: str = "auto") -> str:
+def _crash_run(
+    scenario: str, crash_at: str, var_dir: Path, *, approver: str = "auto", tracing: str = "off"
+) -> str:
     """Start a run that is expected to die at `crash_at`. Returns its thread id."""
     proc = _roc(
         "run",
@@ -55,6 +57,7 @@ def _crash_run(scenario: str, crash_at: str, var_dir: Path, *, approver: str = "
         approver,
         var_dir=var_dir,
         ROC_CRASH_AT=crash_at,
+        ROC_TRACING=tracing,
     )
     assert proc.returncode == CRASH_EXIT_CODE, (
         f"expected the process to die at {crash_at} with {CRASH_EXIT_CODE}, "
@@ -232,3 +235,51 @@ def test_cr5_crash_after_the_report_is_written(tmp_path: Path) -> None:
     memory = LongTermMemory.persistent(tmp_path, embeddings="hash")
     hits = memory.collection.get(where={"incident_id": thread_id.removeprefix("thr-")})
     assert len(hits["ids"]) == 1, f"one incident, one memory document: {hits['ids']}"
+
+
+def test_a_crashed_and_resumed_run_is_still_fully_traced(tmp_path: Path) -> None:
+    """§9.12.4 across three processes, with tracing actually on (every case above runs with
+    `ROC_TRACING=off`, so none of them exercises it).
+
+    The run dies inside `approval_gate`, a second process resumes it and pauses for the human,
+    and a third (`roc approve`) records the decision and carries it to RESOLVED. All three
+    append to the same `traces/<run_id>.jsonl`; the crashed invocation's root span never ends,
+    so only the final one's has to — and every `traceable=1` audit event any of the three
+    emitted must have a span carrying its `roc.event_id`.
+    """
+    thread_id = _crash_run("S01", "CR1", tmp_path, approver="human", tracing="jsonl")
+
+    approval_id = _query(
+        tmp_path, "SELECT approval_id FROM approvals WHERE thread_id = ?", (thread_id,)
+    )[0]["approval_id"]
+
+    resumed = _roc("resume", thread_id, var_dir=tmp_path, ROC_TRACING="jsonl")
+    assert resumed.returncode == 0, resumed.stdout + resumed.stderr
+    assert "AWAITING_APPROVAL" in resumed.stdout
+
+    approved = _roc(
+        "approve", approval_id, "--by", "crash-test", var_dir=tmp_path, ROC_TRACING="jsonl"
+    )
+    assert approved.returncode == 0, approved.stdout + approved.stderr
+    assert "RESOLVED" in approved.stdout
+    _assert_recovered_cleanly(tmp_path, thread_id)
+
+    run_id = json.loads(
+        _query(tmp_path, "SELECT run_config_json FROM runs WHERE thread_id = ?", (thread_id,))[0][
+            "run_config_json"
+        ]
+    )["run_id"]
+
+    from roc.eval.traces import check_run
+    from roc.harness.db import connect
+
+    conn = connect(tmp_path / "harness.db")
+    try:
+        check = check_run(conn, run_id, traces_dir=tmp_path / "traces")
+    finally:
+        conn.close()
+    assert check.traceable_events > 0
+    assert check.fully_traced, (
+        f"{len(check.missing_event_ids)} audit event(s) with no span after a crash and resume: "
+        f"{check.missing_event_ids}"
+    )

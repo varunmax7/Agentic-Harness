@@ -4,6 +4,69 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); phase-by-phase detail (every step, every
 gate's proof commands) lives in `PROGRESS.md` — this file is the release-facing summary.
 
+## [1.0.1] — 2026-12-11
+
+Closes the one gate check `1.0.0` shipped failing: trace completeness. Instrumentation only
+— every outcome in the evidence matrix is unchanged run for run (`docs/evidence/README.md`).
+
+### Added
+
+- **The five missing §9.12.2 spans**, each emitted around the audit event that carries its
+  `roc.event_id` (ADR 0008): `approval.request`, `approval.decision`, `action.execute` (one
+  per attempted write, stamped with whichever of `write_blocked_unapproved`/`action_failed`/
+  `action_succeeded` that attempt emitted), `verify.check` and `report.write`. `escalated`
+  rides on its `node.escalate` span, which is what §9.12.2 asks for.
+- `llm.call` now spans the whole logical call — repair ladder and fallback included — and
+  carries `roc.event_id`, `roc.prompt.*`, `roc.model.requested`/`roc.model.served`,
+  `roc.repair.steps`, `roc.fallback` and `roc.cost_usd`. Repair and fallback appear on it as
+  span events, so §9.12.5's screenshots #2 and #3 describe something that exists.
+- `node.<name>` spans carry `roc.status` and the budget counters; the root span carries
+  `roc.cell`/`roc.run_set_id` (what §9.12.5's first screenshot filters on).
+- The JSONL export includes span events, so healing and escalation are checkable offline
+  rather than only in the Phoenix UI.
+- `telemetry.annotate()`/`telemetry.add_event()` — for a fact only known mid-span, and for
+  the events the executor previously added through an inline OTel import.
+- An end-to-end trace-completeness test (resolved, escalated and faulted runs) and a 7th
+  crash case: crash at CR1, resume, then `roc approve` from a third process — still fully
+  traced across all three.
+
+### Fixed
+
+- An eval run (one with a `run_set_id`) now traces itself whatever `ROC_TRACING` says, into
+  its own isolated run directory (I10). Eval runs previously inherited the default `off`,
+  so `roc eval gate`'s trace-completeness criterion was computed over run sets that had no
+  spans at all — reporting 0 rather than failing loudly.
+- `Runner.decide` records the approval decision inside its own root span. It records before
+  resuming the graph (I9), so that `approval_decision` event previously landed outside every
+  root span: its span was stamped with no `roc.run_id` and written to the wrong file, which
+  no `roc approve` run could ever be fully traced through.
+- `init_tracing` no longer re-registers the global tracer provider on every invocation —
+  OpenTelemetry refuses that and logged a warning per run (80 of them in a matrix run).
+- Interactive runs now use `observability.project` and eval runs `observability.eval_project`
+  as the Phoenix project, which `docs/observability.md` had documented all along and nothing
+  read — so the console's "open this trace in Phoenix" link, which is built from
+  `observability.project`, pointed at a project the traces were never registered under.
+- `roc version` printed `0.1.0` for the `1.0.0` release: `roc.__version__` was a second
+  hardcoded copy of the version that the release bump missed. It now reads the installed
+  package metadata, so `pyproject.toml` is the only place a version lives.
+
+### Changed
+
+- `docs/evaluation_report.md` regenerated from `rs-v1-final-3` (trace completeness 100%,
+  80/80; everything else identical to `v1.0`'s `rs-v1-final-2`, which is kept alongside it
+  in `docs/evidence/` as the before/after record).
+- The `v1.0` LLM-gateway scaffolding that resolved `telemetry.span`/`audit.emit` through
+  `importlib` (written before P3 landed, dead since) is a direct import now.
+
+### Known limitations (unchanged from `1.0.0` except the first)
+
+- The six Phoenix screenshots of §9.12.5 are still uncaptured — no browser in this
+  environment — so the UI half of the observability story is asserted from the JSONL export,
+  not shown. Trace *completeness* is measured and gated.
+- `runs.jsonl`'s `repairs`/`fallbacks` columns still read 0 even when the LLM gateway repairs
+  or falls back: those healing events reach the graph state and the trace, but the gateway
+  emits no `healing_event` audit row, and that is where the matrix counts from.
+
 ## [1.0.0] — 2026-12-10
 
 First tagged release. Built in eleven phases (P0–P11); see `PROGRESS.md` for the full
@@ -56,7 +119,7 @@ build log and `docs/final_report.md` for the evaluation this release is based on
 ### Known limitations (see `docs/final_report.md` §6 for the full list)
 
 - Trace completeness is 0/80 on the evidence run — `roc eval gate` correctly fails this
-  check; it's the top tracked item for post-`1.0` work.
+  check; it's the top tracked item for post-`1.0` work. *(Fixed in `1.0.1`.)*
 - All evaluation numbers are oracle-mode (harness evidence, not model-quality evidence —
   no real-LLM run was made in this environment).
 - The console's rendered UI wasn't click-tested in a browser (its API contract was,

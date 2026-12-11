@@ -313,11 +313,48 @@ class Runner:
             approval_id=approval_id,
             runbook_id=str(request.runbook_id) if request else "",
         )
-        self.deps.approvals.record_decision(decision, ctx)
+        # The decision is recorded *before* the graph resumes, so it would otherwise land
+        # outside every root span — its `approval.decision` span would be stamped with no
+        # `roc.run_id` and written to the wrong file, and the run could never be fully traced
+        # (§9.12.4). It gets its own root span for this invocation; `_drive` then opens the
+        # one the resumed graph work hangs off.
+        self._init_tracing()
+        try:
+            with telemetry.run_span(self.deps.run_cfg):
+                self.deps.approvals.record_decision(decision, ctx)
+        finally:
+            telemetry.flush()
         return self.resume()
 
+    def _init_tracing(self) -> None:
+        """Set up tracing for one runner invocation (§9.12.1).
+
+        Three run-scoped decisions live here rather than in `telemetry`:
+
+        * the Phoenix project — eval runs (the ones carrying a `run_set_id`) go to
+          `observability.eval_project`, interactive runs to `observability.project`;
+        * `off` is upgraded to `jsonl` for an eval run, because a run set is the evidence the
+          gate's `trace_completeness` criterion is computed from (§9.13.4) — an untraced eval
+          run would quietly report 0 rather than fail loudly, and the run set would be
+          unfalsifiable. Interactive runs honour `ROC_TRACING=off` exactly;
+        * an eval run's JSONL goes to *its own* var dir, next to the `world.db` and
+          `harness.db` it is checked against (I10), instead of pooling every run set's
+          traces in the shared `var/traces`.
+        """
+        settings = get_settings()
+        obs = self.deps.config.observability
+        is_eval = self.deps.run_cfg.run_set_id is not None
+        if is_eval:
+            settings = settings.model_copy(
+                update={
+                    "var_dir": self.deps.var_dir,
+                    "tracing": "jsonl" if settings.tracing == "off" else settings.tracing,
+                }
+            )
+        telemetry.init_tracing(settings, project=obs.eval_project if is_eval else obs.project)
+
     def _drive(self, first_payload: Any) -> RunResult:
-        telemetry.init_tracing(get_settings())
+        self._init_tracing()
         try:
             with telemetry.run_span(self.deps.run_cfg):
                 payload = first_payload

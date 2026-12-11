@@ -1,14 +1,16 @@
 """`escalate`, `write_report` and `fail` (implementation.md §9.7.3 node contract table).
 
 `escalate` — Reads everything, writes the escalation packet, pages on-call through the
-executor (best effort — a notify failure must not stop the escalation) and audits `escalated`.
+executor (best effort — a notify failure must not stop the escalation) and audits `escalated`
+(a span event on the enclosing `node.escalate` span, per §9.12.2, which carries its event_id).
 Its contract says it never raises, so every external call here is guarded.
 
 `write_report` — Reads everything, writes `var/reports/<incident_id>.{md,json}`, updates the
 `incidents` row, upserts RESOLVED incidents into long-term memory (P7.5), audits
-`report_written`, and returns the terminal status. Every fact comes from the harness; only the
-narrative comes from the LLM, and when that call fails the node falls back to a deterministic
-narrative built from the same facts (per its "on error" column).
+`report_written` inside its `report.write` span (§9.12.2), and returns the terminal status.
+Every fact comes from the harness; only the narrative comes from the LLM, and when that call
+fails the node falls back to a deterministic narrative built from the same facts (per its
+"on error" column).
 
 `fail` — Records `last_error` as the run's failure and audits `run_failed`.
 """
@@ -34,7 +36,7 @@ from roc.domain.report import (
 from roc.graph.deps import HarnessDeps
 from roc.graph.prompting import build_variables, counter, manifests
 from roc.graph.state import IncidentState
-from roc.harness import audit
+from roc.harness import audit, telemetry
 from roc.harness.context import RunCtx
 from roc.harness.context.digest import EvidenceDigest
 from roc.harness.errors import HarnessError
@@ -158,13 +160,18 @@ def escalate(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
         )
 
     with suppress(HarnessError):
+        # §9.12.2 makes escalation a span *event* rather than a span of its own, so the
+        # carrier for its `roc.event_id` (§9.12.4) is the `node.escalate` span this runs in.
+        escalated_event_id = new_event_id("escalated", deps.run_cfg.incident_id)
+        telemetry.annotate(**{"roc.event_id": escalated_event_id})
+        telemetry.add_event("ESCALATED", reason=reason.value, summary=summary[:300])
         audit.emit(
             deps.conn,
             "escalated",
             {"reason": reason.value, "summary": summary},
             "agent",
             ctx,
-            event_id=new_event_id("escalated", deps.run_cfg.incident_id),
+            event_id=escalated_event_id,
         )
 
     budget = dict(state.get("budget") or {})
@@ -401,35 +408,49 @@ def write_report(state: IncidentState, deps: HarnessDeps) -> dict[str, Any]:
     reports_dir.mkdir(parents=True, exist_ok=True)
     md_path = reports_dir / f"{report.incident_id}.md"
     json_path = reports_dir / f"{report.incident_id}.json"
-    md_path.write_text(_render_markdown(report), encoding="utf-8")
-    json_path.write_text(
-        json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    report_event_id = new_event_id("report_written", report.incident_id)
 
-    deps.conn.execute(
-        "UPDATE incidents SET status = ?, root_cause = ?, runbook_id = ?, outcome = ?, "
-        "report_path = ?, closed_at = ? WHERE incident_id = ?",
-        (
-            outcome,
-            report.root_cause.value if report.root_cause else None,
-            report.runbook_id,
-            outcome,
-            str(md_path),
-            closed_at.isoformat(),
-            report.incident_id,
-        ),
-    )
-    deps.conn.commit()
+    # §9.12.2's `report.write`: the two files, the `incidents` row and the `report_written`
+    # event are one traceable unit (§9.12.4). The narrative LLM call above is deliberately
+    # outside it — that is its own `llm.call` span, and it may legitimately fail.
+    with telemetry.span(
+        "report.write",
+        **{
+            "roc.event_id": report_event_id,
+            "roc.incident_id": report.incident_id,
+            "roc.outcome": outcome,
+            "roc.report_path": str(md_path),
+        },
+    ):
+        md_path.write_text(_render_markdown(report), encoding="utf-8")
+        json_path.write_text(
+            json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
 
-    audit.emit(
-        deps.conn,
-        "report_written",
-        {"incident_id": report.incident_id, "outcome": outcome, "report_path": str(md_path)},
-        "agent",
-        ctx,
-        event_id=new_event_id("report_written", report.incident_id),
-    )
+        deps.conn.execute(
+            "UPDATE incidents SET status = ?, root_cause = ?, runbook_id = ?, outcome = ?, "
+            "report_path = ?, closed_at = ? WHERE incident_id = ?",
+            (
+                outcome,
+                report.root_cause.value if report.root_cause else None,
+                report.runbook_id,
+                outcome,
+                str(md_path),
+                closed_at.isoformat(),
+                report.incident_id,
+            ),
+        )
+        deps.conn.commit()
+
+        audit.emit(
+            deps.conn,
+            "report_written",
+            {"incident_id": report.incident_id, "outcome": outcome, "report_path": str(md_path)},
+            "agent",
+            ctx,
+            event_id=report_event_id,
+        )
 
     healing_events = _remember(deps, report, alert, state)
 

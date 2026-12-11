@@ -267,3 +267,34 @@ def test_verify_emits_a_verification_completed_audit_event(deps: HarnessDeps) ->
     ).fetchone()
     assert row is not None
     assert row["traceable"] == 1
+
+
+def test_verify_check_span_carries_the_verification_completed_event_id(
+    deps: HarnessDeps, tmp_path: Path
+) -> None:
+    """§9.12.2/§9.12.4: the verdict's span is what makes `verification_completed` traceable."""
+    import json
+
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    state = _approved_state(deps)
+    state.update(execute(state, deps))  # type: ignore[arg-type]
+    with telemetry.run_span(deps.run_cfg):
+        out = verify(state, deps)  # type: ignore[arg-type]
+    telemetry.flush()
+
+    trace_file = tmp_path / "traces" / f"{deps.run_cfg.run_id}.jsonl"
+    spans = [json.loads(line) for line in trace_file.read_text().splitlines() if line.strip()]
+    verify_spans = [s for s in spans if s["name"] == "verify.check"]
+    row = deps.conn.execute(
+        "SELECT event_id FROM audit_events WHERE event_type = 'verification_completed'"
+    ).fetchone()
+
+    assert len(verify_spans) == 1
+    attrs = verify_spans[0]["attributes"]
+    assert attrs["roc.event_id"] == row["event_id"]
+    assert attrs["roc.passed"] is out["verification"]["passed"]
+    assert attrs["roc.checks"] == len(out["verification"]["checks"])
+    assert attrs["roc.runbook_id"] == state["plan"]["runbook_id"]

@@ -313,3 +313,88 @@ def test_call_counts_track_budget_usage_per_kind(conn, tmp_path):
     executor2, step, write_ctx = make_approved_write(conn, tmp_path)
     executor2.execute_write(step, write_ctx)
     assert executor2.call_counts[ToolKind.WRITE] == 1
+
+
+def _run_cfg_for(ctx: RunCtx):
+    from roc.domain.run import RunConfig
+
+    return RunConfig(
+        run_id=str(ctx.run_id),
+        thread_id=str(ctx.thread_id),
+        incident_id=str(ctx.incident_id),
+        scenario_id="S01",
+        fault_profile="none",
+        healing=False,
+        prompt_set="v1",
+        approver="auto",
+        seed=1,
+        llm_mode="mock",
+        config_hash="hash",
+        git_sha="sha",
+        created_at=datetime.now(UTC),
+    )
+
+
+def _spans(tmp_path, run_id: str) -> list[dict]:
+    from roc.harness import telemetry
+
+    telemetry.flush()
+    path = tmp_path / "traces" / f"{run_id}.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+
+
+def test_action_execute_span_carries_the_action_succeeded_event_id(conn, tmp_path):
+    """§9.12.2/§9.12.4: `action_succeeded` is `traceable=1`, so the `action.execute` span has
+    to carry its event_id — and the replay of the same write has to say it replayed."""
+    from roc.harness import telemetry
+
+    init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    executor, step, ctx = make_approved_write(conn, tmp_path)
+
+    with telemetry.run_span(_run_cfg_for(ctx)):
+        first = executor.execute_write(step, ctx)
+        second = executor.execute_write(step, ctx)
+
+    action_spans = [s for s in _spans(tmp_path, str(ctx.run_id)) if s["name"] == "action.execute"]
+    assert len(action_spans) == 2
+    succeeded = conn.execute(
+        "SELECT event_id FROM audit_events WHERE event_type = 'action_succeeded'"
+    ).fetchall()
+    assert len(succeeded) == 1, "one write, one action_succeeded event (I3)"
+
+    assert action_spans[0]["attributes"]["roc.event_id"] == succeeded[0]["event_id"]
+    assert action_spans[0]["attributes"]["roc.idempotency_key"] == first.idempotency_key
+    assert action_spans[0]["attributes"]["roc.replayed"] is False
+    assert action_spans[0]["attributes"]["roc.tool"] == step.tool
+    # The replay emits no audit event of its own, so it carries no event_id to match.
+    assert action_spans[1]["attributes"]["roc.replayed"] is True
+    assert "roc.event_id" not in action_spans[1]["attributes"]
+    assert second.replayed is True
+
+
+def test_action_execute_span_carries_the_write_blocked_event_id(conn, tmp_path):
+    """A refused write (I2) emits `write_blocked_unapproved`, which is traceable too."""
+    from roc.harness import telemetry
+
+    init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    executor = make_executor(conn, tmp_path)
+    step = PlanStep(kind="action", tool="restart_job", args={"job_id": "x"}, rationale="r", index=0)
+    ctx = RunCtx(
+        run_id="run-blocked",
+        thread_id="thr-1",
+        incident_id="INC-1",
+        plan_id="INC-1-P1",
+        approval_id="APR-INC-1-P1",
+        runbook_id="RB-01",
+    )
+
+    with telemetry.run_span(_run_cfg_for(ctx)), pytest.raises(UnapprovedWrite):
+        executor.execute_write(step, ctx)
+
+    action_spans = [s for s in _spans(tmp_path, "run-blocked") if s["name"] == "action.execute"]
+    blocked = conn.execute(
+        "SELECT event_id FROM audit_events WHERE event_type = 'write_blocked_unapproved'"
+    ).fetchall()
+    assert len(action_spans) == len(blocked) == 1
+    assert action_spans[0]["attributes"]["roc.event_id"] == blocked[0]["event_id"]
+    assert action_spans[0]["status"] == "ERROR", "a refused write is an error on its span"
