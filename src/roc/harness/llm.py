@@ -12,7 +12,6 @@ errors) -> secondary model once -> :class:`RepairExhausted`. Healing off: strict
 """
 
 import json
-import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar
@@ -26,6 +25,7 @@ from roc.domain.enums import FaultType, HealingEventType
 from roc.domain.ids import canonical_json, new_event_id
 from roc.harness import audit, telemetry
 from roc.harness.context import RunCtx
+from roc.harness.db import HarnessConn
 from roc.harness.errors import HarnessError
 from roc.harness.healing.corrupt import corrupt_llm_content
 from roc.harness.healing.repair import deterministic_fix
@@ -98,7 +98,7 @@ class LLMGateway:
         healing_cfg: HealingSpec | None = None,
         mock_responses: dict[str, list[str]] | None = None,
         prompts_dir: Path = DEFAULT_PROMPTS_DIR,
-        conn: sqlite3.Connection | None = None,
+        conn: HarnessConn | None = None,
         fault_injector: FaultInjector | None = None,
         run_key: str = "",
         next_call_index: Any = None,

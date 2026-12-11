@@ -11,7 +11,6 @@ or LangGraph `configurable` (I5).
 
 from __future__ import annotations
 
-import sqlite3
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -29,8 +28,7 @@ from roc.harness.action_log import ActionLog
 from roc.harness.approvals import ApprovalsStore
 from roc.harness.context import RunCtx
 from roc.harness.context.prompt_context import ContextBuilder
-from roc.harness.db import connect as connect_harness_db
-from roc.harness.db import migrate as migrate_harness_db
+from roc.harness.db import HarnessConn, open_harness_db
 from roc.harness.errors import BudgetExceeded, HarnessError, RunbookViolation
 from roc.harness.executor import ToolExecutor
 from roc.harness.llm import LLMGateway
@@ -185,7 +183,7 @@ class HarnessDeps:
     config: HarnessConfig
     scenario: ScenarioSpec
     var_dir: Path
-    conn: sqlite3.Connection
+    conn: HarnessConn
     world: World
     executor: ToolExecutor
     llm: LLMGateway
@@ -239,8 +237,10 @@ def build_deps(
     base_var_dir = var_dir or settings.var_dir
     run_dir = base_var_dir / "runs" / run_cfg.run_id
 
-    harness_conn = connect_harness_db(base_var_dir / "harness.db")
-    migrate_harness_db(harness_conn)
+    # `open_harness_db` already applies the schema for whichever backend it opened — this
+    # used to re-run `migrate()` here, which was redundant on SQLite and wrong on Postgres
+    # (it would re-apply the SQLite DDL, AUTOINCREMENT and all).
+    harness_conn = open_harness_db(base_var_dir)
 
     spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{run_cfg.scenario_id}.yaml")
     if (run_dir / "world.db").exists():
@@ -335,7 +335,7 @@ def build_memory(
     run_cfg: RunConfig,
     config: HarnessConfig,
     var_dir: Path,
-    conn: sqlite3.Connection,
+    conn: HarnessConn,
 ) -> tuple[LongTermMemory | None, bool]:
     """`(memory, owns_memory)` for one run (§9.9.1).
 

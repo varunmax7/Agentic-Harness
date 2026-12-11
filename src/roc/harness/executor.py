@@ -17,7 +17,6 @@ when `healing_enabled` is false or no `fault_injector` was supplied (§9.11.7, a
 unit test that constructs a bare `ToolExecutor`).
 """
 
-import sqlite3
 from collections.abc import Callable
 from contextlib import suppress
 from datetime import datetime
@@ -36,6 +35,7 @@ from roc.harness import audit, telemetry
 from roc.harness.action_log import ActionLog
 from roc.harness.approvals import ApprovalsStore
 from roc.harness.context import RunCtx
+from roc.harness.db import HarnessConn
 from roc.harness.errors import (
     CircuitOpen,
     Halted,
@@ -66,7 +66,7 @@ class ClockProtocol(Protocol):
 class ToolExecutor:
     def __init__(
         self,
-        conn: sqlite3.Connection,
+        conn: HarnessConn,
         registry: ToolRegistryProtocol,
         runner: ToolRunner,
         approvals: ApprovalsStore,

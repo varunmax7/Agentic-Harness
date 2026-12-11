@@ -8,7 +8,6 @@ makes an approval traceable end to end (§9.12.4, I11).
 """
 
 import json
-import sqlite3
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any, Literal
@@ -23,7 +22,7 @@ from roc.domain.ids import (
 from roc.domain.plan import RemediationPlan
 from roc.harness import audit, telemetry
 from roc.harness.audit import AuditCtx
-from roc.harness.db import begin_immediate
+from roc.harness.db import HarnessConn, begin_immediate
 from roc.harness.errors import ApprovalNotFound
 
 RiskFn = Callable[[str, dict[str, Any]], Literal["low", "medium", "high"]]
@@ -79,7 +78,7 @@ def build_request(
 
 
 class ApprovalsStore:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: HarnessConn) -> None:
         self.conn = conn
 
     def ensure_requested(self, req: ApprovalRequest, ctx: AuditCtx) -> None:

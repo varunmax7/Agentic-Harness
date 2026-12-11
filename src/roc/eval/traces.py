@@ -8,12 +8,12 @@ the fraction of runs that are fully traced; the eval gate requires 1.0.
 """
 
 import json
-import sqlite3
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from roc.harness.db import HarnessConn
 from roc.settings import get_settings
 
 ROOT_SPAN_NAME = "incident.run"
@@ -47,16 +47,14 @@ def _read_spans(traces_dir: Path, run_id: str) -> list[dict[str, Any]]:
     return spans
 
 
-def _traceable_event_ids(conn: sqlite3.Connection, run_id: str) -> list[str]:
+def _traceable_event_ids(conn: HarnessConn, run_id: str) -> list[str]:
     rows = conn.execute(
         "SELECT event_id FROM audit_events WHERE run_id = ? AND traceable = 1", (run_id,)
     ).fetchall()
     return [str(row["event_id"]) for row in rows]
 
 
-def check_run(
-    conn: sqlite3.Connection, run_id: str, *, traces_dir: Path | None = None
-) -> TraceCheck:
+def check_run(conn: HarnessConn, run_id: str, *, traces_dir: Path | None = None) -> TraceCheck:
     spans = _read_spans(traces_dir or default_traces_dir(), run_id)
     root_ended = any(
         sp.get("name") == ROOT_SPAN_NAME and sp.get("end_time") is not None for sp in spans
@@ -77,7 +75,7 @@ def check_run(
 
 
 def trace_completeness(
-    conn: sqlite3.Connection, run_ids: Sequence[str], *, traces_dir: Path | None = None
+    conn: HarnessConn, run_ids: Sequence[str], *, traces_dir: Path | None = None
 ) -> float:
     """Fraction of `run_ids` that are fully traced. Vacuously 1.0 for an empty sequence."""
     if not run_ids:

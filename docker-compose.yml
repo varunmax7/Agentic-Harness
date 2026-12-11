@@ -4,5 +4,24 @@ services:
     ports: ["6006:6006", "4317:4317"]       # UI + OTLP/HTTP on 6006, OTLP/gRPC on 4317
     environment: {PHOENIX_WORKING_DIR: /mnt/data}
     volumes: ["phoenix-data:/mnt/data"]
+
+  # Local stand-in for Supabase Postgres (ADR 0009): same major version and the pgvector
+  # extension Supabase ships, so the Postgres backend is developed and tested offline here
+  # and `ROC_DATABASE_URL` is the only thing that changes to point at the real project.
+  postgres:
+    image: pgvector/pgvector:pg17
+    ports: ["5433:5432"]                    # 5433 on the host: 5432 is often a local Postgres
+    environment:
+      POSTGRES_USER: roc
+      POSTGRES_PASSWORD: roc
+      POSTGRES_DB: roc
+    volumes: ["pg-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U roc -d roc"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
 volumes:
   phoenix-data: {}
+  pg-data: {}

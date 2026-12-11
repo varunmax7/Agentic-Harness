@@ -5,7 +5,6 @@ source of truth for everything here except the checkpointed graph state (§P6.1)
 """
 
 import json
-import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -20,7 +19,7 @@ from roc.graph.build import build_graph
 from roc.graph.deps import build_deps
 from roc.harness import audit
 from roc.harness.audit import NullAuditCtx
-from roc.harness.db import connect
+from roc.harness.db import HarnessConn, open_harness_db
 from roc.knowledge.scenarios import load_all_scenarios
 from roc.runtime.runner import NoSuchRun, load_run_config, make_run_config
 from roc.settings import get_settings
@@ -32,8 +31,8 @@ def _var_dir(var_dir: Path | None) -> Path:
     return var_dir or get_settings().var_dir
 
 
-def _harness_conn(var_dir: Path | None) -> sqlite3.Connection:
-    return connect(_var_dir(var_dir) / "harness.db")
+def _harness_conn(var_dir: Path | None) -> HarnessConn:
+    return open_harness_db(_var_dir(var_dir))
 
 
 # -- scenarios ---------------------------------------------------------------
@@ -176,7 +175,7 @@ def recovery_sweep(worker: RunWorker, var_dir: Path | None) -> list[str]:
 # -- audit events (SSE) ---------------------------------------------------------
 
 
-def events_since(conn: sqlite3.Connection, thread_id: str, since_seq: int) -> list[dict[str, Any]]:
+def events_since(conn: HarnessConn, thread_id: str, since_seq: int) -> list[dict[str, Any]]:
     rows = conn.execute(
         "SELECT seq, ts_utc, event_type, actor, thread_id, payload_json, trace_id, span_id "
         "FROM audit_events WHERE thread_id = ? AND seq > ? ORDER BY seq ASC",

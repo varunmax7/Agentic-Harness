@@ -1,0 +1,180 @@
+"""The Postgres backend (ADR 0009), against a real Postgres.
+
+Skipped unless `ROC_TEST_DATABASE_URL` is set — a unit test must never need a database or a
+network (CLAUDE.md), so this is opt-in and `make check` does not run it:
+
+    docker compose up -d postgres
+    ROC_TEST_DATABASE_URL=postgresql://roc:roc@127.0.0.1:5433/roc uv run pytest -m integration \
+        tests/integration/test_postgres_backend.py
+
+What matters here is not "does psycopg work" but that the three invariants the harness store
+carries survive the dialect change: the audit chain stays unforked and verifiable (§9.12.3),
+a re-emitted side-effect event is still a no-op (I3/I4), and a decided approval stays decided
+(I9). The concurrency test is the one that earns the advisory lock in `begin_immediate`.
+"""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
+from pathlib import Path
+
+import pytest
+
+from roc.domain.approval import ApprovalDecision
+from roc.domain.ids import canonical_json
+from roc.domain.plan import PlanStep, RemediationPlan
+from roc.harness import audit
+from roc.harness.approvals import ApprovalsStore, build_request
+from roc.harness.audit import NullAuditCtx
+from roc.harness.db import connect
+from roc.harness.errors import AuditTampered
+
+pytestmark = pytest.mark.integration
+
+DSN = os.environ.get("ROC_TEST_DATABASE_URL")
+needs_pg = pytest.mark.skipif(not DSN, reason="set ROC_TEST_DATABASE_URL to run the Postgres tests")
+
+TABLES = ("audit_events", "approvals", "action_log", "runs", "incidents")
+
+
+def _fresh_conn():
+    """A connection onto an empty store.
+
+    `TRUNCATE … RESTART IDENTITY`, not `DELETE`: Postgres keeps the identity sequence's
+    high-water mark across deletes, so `audit_events.seq` would carry over from the previous
+    test and the chain/seq assertions below would depend on execution order.
+    """
+    conn = connect(Path("/nonexistent"), database_url=DSN)
+    conn.execute(f"TRUNCATE {', '.join(TABLES)} RESTART IDENTITY")
+    return conn
+
+
+@pytest.fixture
+def pg():
+    conn = _fresh_conn()
+    yield conn
+    conn.close()
+
+
+def _ctx(**kw):
+    return NullAuditCtx(run_id="run-pg", thread_id="thr-pg", incident_id="INC-pg", **kw)
+
+
+@needs_pg
+def test_schema_applies_and_the_chain_verifies(pg) -> None:
+    for i in range(5):
+        audit.emit(pg, "tool_called", {"i": i}, "agent", _ctx(), event_id=f"evt-{i}")
+    assert audit.verify(pg) == 5
+    seqs = [r["seq"] for r in pg.execute("SELECT seq FROM audit_events ORDER BY seq").fetchall()]
+    assert seqs == [1, 2, 3, 4, 5], "the identity column must behave like SQLite's rowid alias"
+
+
+@needs_pg
+def test_a_re_emitted_event_id_is_ignored_not_duplicated(pg) -> None:
+    """`INSERT OR IGNORE` → `ON CONFLICT DO NOTHING`: crash re-execution must not double-log
+    a side-effect event (I3/I4)."""
+    audit.emit(pg, "action_succeeded", {"n": 1}, "agent", _ctx(), event_id="action_succeeded:k")
+    audit.emit(pg, "action_succeeded", {"n": 2}, "agent", _ctx(), event_id="action_succeeded:k")
+    rows = pg.execute("SELECT payload_json FROM audit_events").fetchall()
+    assert len(rows) == 1
+    assert canonical_json({"n": 1}) == rows[0]["payload_json"], "the first write wins"
+    assert audit.verify(pg) == 1
+
+
+@needs_pg
+def test_tampering_is_detected_on_postgres_too(pg) -> None:
+    for i in range(4):
+        audit.emit(pg, "tool_called", {"i": i}, "agent", _ctx(), event_id=f"evt-{i}")
+    pg.execute(
+        "UPDATE audit_events SET payload_json = ? WHERE event_id = ?", ('{"i": 99}', "evt-1")
+    )
+    with pytest.raises(AuditTampered) as caught:
+        audit.verify(pg)
+    assert caught.value.args[0].endswith("seq=2"), "it must name the row that broke"
+
+
+@needs_pg
+def test_concurrent_writers_do_not_fork_the_hash_chain(pg) -> None:
+    """The reason `begin_immediate` takes `pg_advisory_xact_lock` on Postgres.
+
+    `audit.emit` reads the chain's last hash and then inserts. SQLite's `BEGIN IMMEDIATE`
+    takes the write lock before the read, so two writers serialise. A plain Postgres `BEGIN`
+    would let both read the same `prev_hash` and both insert — two rows claiming the same
+    predecessor, which is a forked chain `verify()` then rejects. Eight writers on their own
+    connections, 10 events each, is enough to hit that window reliably.
+    """
+    writers, per_writer = 8, 10
+
+    def write(worker: int) -> None:
+        conn = connect(Path("/nonexistent"), database_url=DSN)  # its own connection, as in prod
+        try:
+            for i in range(per_writer):
+                audit.emit(
+                    conn,
+                    "tool_called",
+                    {"w": worker, "i": i},
+                    "agent",
+                    _ctx(),
+                    event_id=f"evt-{worker}-{i}",
+                )
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=writers) as pool:
+        list(pool.map(write, range(writers)))
+
+    total = pg.execute("SELECT COUNT(*) AS c FROM audit_events").fetchone()["c"]
+    assert total == writers * per_writer
+
+    distinct_prev = pg.execute(
+        "SELECT COUNT(DISTINCT prev_hash) AS c FROM audit_events"
+    ).fetchone()["c"]
+    assert distinct_prev == total, "every row must claim a distinct predecessor — no fork"
+    assert audit.verify(pg) == total
+
+
+@needs_pg
+def test_approval_decided_once_stays_decided(pg) -> None:
+    """I9 across the dialect change: the second decision returns the first, not an overwrite."""
+    plan = RemediationPlan(
+        plan_id="INC-pg-P1",
+        attempt=1,
+        runbook_id="RB-07",
+        steps=[
+            PlanStep(kind="action", tool="rerun_job", args={"job_id": "x"}, rationale="r", index=0)
+        ],
+        expected_outcome="ok",
+        rollback="revert",
+    )
+    store = ApprovalsStore(pg)
+    req = build_request({"incident_id": "INC-pg", "thread_id": "thr-pg"}, plan)
+    store.ensure_requested(req, _ctx())
+    store.ensure_requested(req, _ctx())
+    assert pg.execute("SELECT COUNT(*) AS c FROM approvals").fetchone()["c"] == 1
+
+    first = store.record_decision(
+        ApprovalDecision(
+            approval_id=req.approval_id,
+            decision="approved",
+            approver="alice",
+            decided_at=datetime.now(UTC),
+        ),
+        _ctx(),
+    )
+    second = store.record_decision(
+        ApprovalDecision(
+            approval_id=req.approval_id,
+            decision="rejected",
+            approver="bob",
+            decided_at=datetime.now(UTC),
+        ),
+        _ctx(),
+    )
+    assert (first.decision, second.decision) == ("approved", "approved")
+    assert second.approver == "alice"
+    assert store.is_approved(req.approval_id, req.actions[0].action_hash) is True
+    assert store.is_approved(req.approval_id, "not-the-bound-hash") is False
+    decisions = pg.execute(
+        "SELECT COUNT(*) AS c FROM audit_events WHERE event_type = ?", ("approval_decision",)
+    ).fetchone()["c"]
+    assert decisions == 1

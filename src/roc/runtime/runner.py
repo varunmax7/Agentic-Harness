@@ -138,11 +138,11 @@ def make_run_config(
 
 def load_run_config(thread_id: str, *, var_dir: Path | None = None) -> RunConfig:
     """The `RunConfig` §P6.1 stored in `runs` when the thread was first run."""
-    from roc.harness.db import connect
+    from roc.harness.db import open_harness_db
 
     settings = get_settings()
     base_var_dir = var_dir or settings.var_dir
-    conn = connect(base_var_dir / "harness.db")
+    conn = open_harness_db(base_var_dir)
     try:
         row = conn.execute(
             "SELECT run_config_json FROM runs WHERE thread_id = ?", (thread_id,)
@@ -462,11 +462,11 @@ def decide_approval(
 ) -> RunResult:
     """`roc approve`/`roc reject`: find the thread an approval belongs to, record the decision,
     and resume it — all from a process that only ever saw the approval id."""
-    from roc.harness.db import connect
+    from roc.harness.db import open_harness_db
 
     settings = get_settings()
     base_var_dir = var_dir or settings.var_dir
-    lookup_conn = connect(base_var_dir / "harness.db")
+    lookup_conn = open_harness_db(base_var_dir)
     try:
         from roc.harness.approvals import ApprovalsStore
 

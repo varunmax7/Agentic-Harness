@@ -14,7 +14,7 @@ from roc.api import service
 from roc.api.deps import get_var_dir, get_worker
 from roc.api.schemas import AcceptedResponse, RunSummary, StartRunRequest, StartRunResponse
 from roc.api.worker import RunWorker
-from roc.harness.db import connect
+from roc.harness.db import open_harness_db
 
 router = APIRouter(prefix="/runs", tags=["runs"])
 
@@ -70,7 +70,7 @@ async def run_events(
 
     async def generator() -> Any:
         nonlocal since
-        conn = connect(var_dir / "harness.db")
+        conn = open_harness_db(var_dir)
         try:
             while True:
                 if await request.is_disconnected():

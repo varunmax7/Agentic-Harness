@@ -18,7 +18,6 @@ read 0 until that was corrected.
 """
 
 import json
-import sqlite3
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -31,6 +30,7 @@ from roc.config import DisableMechanism
 from roc.domain.enums import RootCause
 from roc.domain.run import RunConfig
 from roc.eval.grader import GradeResult, grade_run
+from roc.harness.db import HarnessConn
 from roc.harness.db import connect as connect_harness_db
 from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, ScenarioSpec, load_all_scenarios
 from roc.mockenv.world import World
@@ -190,7 +190,7 @@ def grade_completed_run(
         world.close()
 
 
-def _healing_activity_counts(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
+def _healing_activity_counts(conn: HarnessConn, run_id: str) -> dict[str, int]:
     """Not instrumented: `faults_injected` — the fault injector's decisions (§9.6) aren't
     separately audited; they only show up indirectly, as the retries/repairs/fallbacks a
     fault provoked. Reported as 0 honestly rather than approximated."""
@@ -208,7 +208,7 @@ def _healing_activity_counts(conn: sqlite3.Connection, run_id: str) -> dict[str,
     return counts
 
 
-def _models_served(conn: sqlite3.Connection, run_id: str) -> list[str]:
+def _models_served(conn: HarnessConn, run_id: str) -> list[str]:
     rows = conn.execute(
         "SELECT payload_json FROM audit_events WHERE run_id = ? AND event_type = 'llm_called'",
         (run_id,),
@@ -237,7 +237,9 @@ def build_run_record(
     escalation = state.get("escalation") or {}
     writes = len(_executed_actions(state))
 
-    conn = connect_harness_db(var_dir / "harness.db")
+    # I10: every eval run owns its database, so the matrix never follows
+    # ROC_DATABASE_URL into a shared Postgres (ADR 0009).
+    conn = connect_harness_db(var_dir / "harness.db", backend="sqlite")
     try:
         from roc.eval.traces import trace_completeness
 

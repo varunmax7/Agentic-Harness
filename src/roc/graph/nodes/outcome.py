@@ -16,7 +16,6 @@ fails the node falls back to a deterministic narrative built from the same facts
 """
 
 import json
-import sqlite3
 from collections import Counter
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -39,6 +38,7 @@ from roc.graph.state import IncidentState
 from roc.harness import audit, telemetry
 from roc.harness.context import RunCtx
 from roc.harness.context.digest import EvidenceDigest
+from roc.harness.db import HarnessConn
 from roc.harness.errors import HarnessError
 from roc.harness.oracle import oracle_report
 from roc.harness.prompt_vars import job_sheet_text
@@ -197,7 +197,7 @@ def _timeline(state: IncidentState) -> list[TimelineEntry]:
     return entries
 
 
-def _models_served(conn: sqlite3.Connection, run_id: str) -> list[str]:
+def _models_served(conn: HarnessConn, run_id: str) -> list[str]:
     """Every distinct model id that actually answered a call this run (§9.15.3's AI
     incident form asks "Model Used" — `primary` can silently fall back to `secondary`/
     `local` mid-run, so the model *requested* isn't always the model *served*). Mirrors

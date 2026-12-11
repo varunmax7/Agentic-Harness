@@ -19,7 +19,7 @@ from zoneinfo import ZoneInfo
 
 from roc.domain.ids import canonical_json, new_event_id, sha256_hex
 from roc.harness import telemetry
-from roc.harness.db import begin_immediate
+from roc.harness.db import HarnessConn, begin_immediate
 from roc.harness.errors import AuditTampered
 
 GENESIS_HASH = "0" * 64
@@ -93,7 +93,7 @@ class NullAuditCtx:
 
 
 def emit(
-    conn: sqlite3.Connection,
+    conn: HarnessConn,
     event_type: str,
     payload: dict[str, object],
     actor: str,
@@ -147,7 +147,7 @@ def emit(
     return eid
 
 
-def verify(conn: sqlite3.Connection) -> int:
+def verify(conn: HarnessConn) -> int:
     """Walk the chain in seq order. Returns the row count on success, raises AuditTampered."""
     rows = conn.execute(
         "SELECT seq, event_id, ts_utc, ts_ist, sim_ts, run_id, thread_id, incident_id, actor, "
@@ -166,9 +166,7 @@ def verify(conn: sqlite3.Connection) -> int:
     return len(rows)
 
 
-def tail(
-    conn: sqlite3.Connection, thread_id: str | None = None, limit: int = 50
-) -> list[sqlite3.Row]:
+def tail(conn: HarnessConn, thread_id: str | None = None, limit: int = 50) -> list[sqlite3.Row]:
     """The most recent audit events, oldest first, optionally filtered by thread_id."""
     if thread_id is None:
         rows = conn.execute(
@@ -182,11 +180,11 @@ def tail(
     return list(reversed(rows))
 
 
-def _iter_since(conn: sqlite3.Connection, since: int) -> Iterator[sqlite3.Row]:
+def _iter_since(conn: HarnessConn, since: int) -> Iterator[sqlite3.Row]:
     yield from conn.execute("SELECT * FROM audit_events WHERE seq > ? ORDER BY seq ASC", (since,))
 
 
-def export(conn: sqlite3.Connection, out: Path, since: int = 0) -> int:
+def export(conn: HarnessConn, out: Path, since: int = 0) -> int:
     """Write events with seq > `since` to `out` as JSONL (one event object per line)."""
     out.parent.mkdir(parents=True, exist_ok=True)
     count = 0

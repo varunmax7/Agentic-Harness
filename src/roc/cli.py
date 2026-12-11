@@ -374,6 +374,19 @@ def _harness_db_path() -> Path:
     return get_settings().var_dir / "harness.db"
 
 
+def _open_harness() -> Any:
+    """Open the harness store the CLI should read: Postgres when `ROC_DATABASE_URL` is set.
+
+    Every `roc audit`/`roc approvals`/`roc state` command goes through this. Opening the
+    SQLite file directly (as these did) silently reads an empty local database while the
+    service writes to Postgres — `roc audit verify` reported "0 events verified" against a
+    store holding 31.
+    """
+    from roc.harness.db import open_harness_db
+
+    return open_harness_db(get_settings().var_dir)
+
+
 @audit_app.command("tail")
 def audit_tail(
     thread: str | None = typer.Option(None, "--thread", help="Filter to one thread_id"),
@@ -381,9 +394,8 @@ def audit_tail(
 ) -> None:
     """Print the most recent audit events, oldest first."""
     from roc.harness import audit as audit_mod
-    from roc.harness.db import connect
 
-    conn = connect(_harness_db_path())
+    conn = _open_harness()
     table = Table(title="audit events")
     for col in ("seq", "ts_utc", "actor", "event_type", "thread_id", "payload_json"):
         table.add_column(col)
@@ -401,10 +413,9 @@ def audit_tail(
 def audit_verify() -> None:
     """Walk the audit log's hash chain; exit 1 and report the first broken seq on tampering."""
     from roc.harness import audit as audit_mod
-    from roc.harness.db import connect
     from roc.harness.errors import AuditTampered
 
-    conn = connect(_harness_db_path())
+    conn = _open_harness()
     try:
         count = audit_mod.verify(conn)
     except AuditTampered as exc:
@@ -420,9 +431,8 @@ def audit_export(
 ) -> None:
     """Export audit events since a given seq to a JSONL file."""
     from roc.harness import audit as audit_mod
-    from roc.harness.db import connect
 
-    conn = connect(_harness_db_path())
+    conn = _open_harness()
     count = audit_mod.export(conn, Path(out), since=since)
     console.print(f"wrote {count} events to {out}")
 
@@ -884,9 +894,7 @@ app.add_typer(state_app, name="state")
 
 
 def _harness_conn() -> Any:
-    from roc.harness.db import connect
-
-    return connect(_harness_db_path())
+    return _open_harness()
 
 
 def _print_approval_card(request: dict[str, Any], *, approve_hint: bool) -> None:

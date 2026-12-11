@@ -6,13 +6,12 @@ instead of calling the tool again.
 """
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Literal
 
 from roc.domain.ids import canonical_json
-from roc.harness.db import begin_immediate
+from roc.harness.db import HarnessConn, begin_immediate
 
 
 @dataclass(frozen=True)
@@ -29,7 +28,7 @@ class ActionLogEntry:
 
 
 class ActionLog:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(self, conn: HarnessConn) -> None:
         self.conn = conn
 
     def start(

@@ -10,6 +10,10 @@ class RocSettings(BaseSettings):
 
     var_dir: Path = Path("var")
     config_dir: Path = Path("config")
+    #: Postgres DSN for the shared harness store (ADR 0009). Unset -> SQLite under var_dir,
+    #: which is what every test, every eval run and every local `roc run` uses. Contains a
+    #: password, so never log it: `redacted_database_url()` is what may be printed.
+    database_url: str | None = None
     llm_mode: Literal["live", "oracle", "mock"] = "live"
     tracing: Literal["off", "jsonl", "phoenix"] = "off"
     embeddings: Literal["onnx", "hash"] = "onnx"
@@ -21,3 +25,12 @@ def get_settings() -> RocSettings:
     if "LANGGRAPH_STRICT_MSGPACK" not in os.environ:
         os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
     return RocSettings()
+
+
+def redacted_database_url(url: str | None) -> str:
+    """`postgresql://user:***@host:5432/db`, safe to print in `roc doctor` and logs."""
+    if not url:
+        return "(unset — SQLite)"
+    import re
+
+    return re.sub(r"://([^:/@]+):[^@]*@", r"://\1:***@", url)

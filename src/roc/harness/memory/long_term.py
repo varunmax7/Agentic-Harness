@@ -17,7 +17,6 @@ Two client shapes, per §9.9.1:
 from __future__ import annotations
 
 import json
-import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -26,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from roc.domain.enums import RootCause
 from roc.domain.report import IncidentReport, MemoryHit
+from roc.harness.db import HarnessConn
 from roc.harness.errors import MemoryUnavailable
 from roc.harness.memory.embeddings import build_embedding_function
 
@@ -145,7 +145,7 @@ class LongTermMemory:
     collection: Collection
     top_k: int = 3
     max_distance: float = 0.65
-    conn: sqlite3.Connection | None = None
+    conn: HarnessConn | None = None
 
     # ------------------------------------------------------------------ construction
 
@@ -168,7 +168,7 @@ class LongTermMemory:
         collection: str = DEFAULT_COLLECTION,
         top_k: int = 3,
         max_distance: float = 0.65,
-        conn: sqlite3.Connection | None = None,
+        conn: HarnessConn | None = None,
     ) -> LongTermMemory:
         import chromadb
 
@@ -191,7 +191,7 @@ class LongTermMemory:
         embeddings: str = "hash",
         top_k: int = 3,
         max_distance: float = 0.65,
-        conn: sqlite3.Connection | None = None,
+        conn: HarnessConn | None = None,
     ) -> LongTermMemory:
         """One eval run's private collection (`incidents_<run_id>`), seeded and then dropped."""
         import chromadb

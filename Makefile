@@ -1,5 +1,6 @@
 .PHONY: setup doctor fmt lint typecheck test test-fast test-crash check phoenix demo demo-safe demo-oracle \
-        eval-oracle eval eval-prompts gate report serve console-dev console-build
+        eval-oracle eval eval-prompts gate report serve console-dev console-build \
+        postgres test-postgres
 setup:        ; uv sync --all-groups && uv run roc doctor --warm-cache
 doctor:       ; uv run roc doctor
 fmt:          ; uv run ruff format src tests && uv run ruff check --fix src tests
@@ -10,6 +11,11 @@ test-crash:   ; mkdir -p var/reports && uv run pytest -m crash -q --junitxml=var
 test:         ; uv run pytest -m "not llm" -q
 check: lint typecheck test-fast
 phoenix:      ; docker compose up -d phoenix
+postgres:     ; docker compose up -d postgres
+# The Postgres backend (ADR 0009) against the local container — opt-in, never part of `check`.
+test-postgres: postgres
+	ROC_TEST_DATABASE_URL=postgresql://roc:roc@127.0.0.1:5433/roc \
+	  uv run pytest tests/integration/test_postgres_backend.py -q
 demo:         ; uv run roc demo --faults demo-f30 --approver human
 demo-safe:    ; uv run roc demo --faults worked-example --approver human
 demo-oracle:  ; ROC_LLM_MODE=oracle uv run roc demo --faults worked-example --approver auto

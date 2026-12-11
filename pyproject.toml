@@ -4,12 +4,29 @@ version = "1.0.2"
 description = "Resilient Ops Copilot — agentic harness engineering capstone"
 requires-python = ">=3.11"
 dependencies = [
-  "langgraph>=1.2", "langgraph-checkpoint-sqlite", "litellm", "chromadb",
-  "pydantic>=2.7", "pydantic-settings", "tenacity", "json-repair", "jinja2", "pyyaml",
-  "typer", "rich", "httpx",
-  "arize-phoenix-otel>=0.16", "openinference-instrumentation-langchain",
-  "openinference-instrumentation-litellm", "opentelemetry-sdk",
-  "matplotlib", "fastapi", "uvicorn[standard]", "sse-starlette",
+  "langgraph>=1.2",
+  "langgraph-checkpoint-sqlite",
+  "litellm",
+  "chromadb",
+  "pydantic>=2.7",
+  "pydantic-settings",
+  "tenacity",
+  "json-repair",
+  "jinja2",
+  "pyyaml",
+  "typer",
+  "rich",
+  "httpx",
+  "arize-phoenix-otel>=0.16",
+  "openinference-instrumentation-langchain",
+  "openinference-instrumentation-litellm",
+  "opentelemetry-sdk",
+  "matplotlib",
+  "fastapi",
+  "uvicorn[standard]",
+  "sse-starlette",
+  "psycopg[binary,pool]>=3.3.10",
+  "langgraph-checkpoint-postgres>=3.3.0",
 ]
 
 [project.scripts]
