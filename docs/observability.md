@@ -34,6 +34,11 @@ A write that replays after a crash emits no new audit event (the first attempt's
 `action_succeeded` is already in the chain), so its `action.execute` span carries no event id —
 `traces.py` requires spans ⊇ events, not the reverse.
 
+The join also runs the other way: `audit.emit` stores the `trace_id`/`span_id` of the span the
+event was emitted inside, in the same hex format the JSONL export uses, so a row from
+`roc audit tail` can be looked up in Phoenix (or in `traces/<run_id>.jsonl`) directly. That is
+the pair of columns the console's trace-id button and Phoenix link read.
+
 ## Running Phoenix locally
 
 ```

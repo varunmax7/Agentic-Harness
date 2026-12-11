@@ -194,6 +194,21 @@ def add_event(name: str, **attrs: Any) -> None:
         trace.get_current_span().add_event(name, {k: v for k, v in attrs.items() if v is not None})
 
 
+def current_ids() -> tuple[str | None, str | None]:
+    """`(trace_id, span_id)` of the current span as OTel's 32/16-char hex, else `(None, None)`.
+
+    I11's second clause — every traceable audit event carries `trace_id`/`span_id` — needs the
+    ids of the span the event was emitted inside. Now that each such event is emitted inside
+    its own §9.12.2 span, that is exactly the current span, so `audit.emit` reads them from
+    here rather than every call site having to thread them onto its `RunCtx`. Same hex format
+    `JsonlSpanExporter` writes, so an audit row joins to its span by id in either direction.
+    """
+    span_context = trace.get_current_span().get_span_context()
+    if span_context is None or not span_context.is_valid:
+        return None, None
+    return format(span_context.trace_id, "032x"), format(span_context.span_id, "016x")
+
+
 @contextmanager
 def run_span(run_cfg: Any) -> Iterator[ApiSpan]:
     """The root `incident.run` span for one runner invocation; stamps the run/thread contextvar."""

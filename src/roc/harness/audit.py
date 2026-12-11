@@ -3,6 +3,10 @@
 Every row's hash binds it to the previous row (`prev_hash`), so any edit or deletion
 breaks the chain from that point on — `verify()` walks the chain and reports the first
 broken `seq`.
+
+Each row also records the `trace_id`/`span_id` of the span it was emitted inside (I11), so
+the audit log and the trace cross-reference in both directions: a span carries its event's
+`roc.event_id` (§9.12.2) and the event carries its span's ids.
 """
 
 import sqlite3
@@ -14,6 +18,7 @@ from typing import Protocol
 from zoneinfo import ZoneInfo
 
 from roc.domain.ids import canonical_json, new_event_id, sha256_hex
+from roc.harness import telemetry
 from roc.harness.db import begin_immediate
 from roc.harness.errors import AuditTampered
 
@@ -103,6 +108,13 @@ def emit(
     eid = event_id or new_event_id(event_type)
     now = datetime.now(UTC)
     traceable = 1 if event_type in TRACEABLE_EVENT_TYPES else 0
+    # I11: the row carries the ids of the span it was emitted inside. The ctx wins if it
+    # names them explicitly; otherwise they come from the current span, because that is what
+    # "inside" means and no call site has to remember to thread them through (§9.12.2 puts
+    # every traceable event inside its own span, so there is always one to read).
+    trace_id, span_id = ctx.trace_id, ctx.span_id
+    if trace_id is None and span_id is None:
+        trace_id, span_id = telemetry.current_ids()
     with begin_immediate(conn):
         prev_row = conn.execute(
             "SELECT hash FROM audit_events ORDER BY seq DESC LIMIT 1"
@@ -120,8 +132,8 @@ def emit(
             "event_type": event_type,
             "traceable": traceable,
             "payload_json": canonical_json(payload),
-            "trace_id": ctx.trace_id,
-            "span_id": ctx.span_id,
+            "trace_id": trace_id,
+            "span_id": span_id,
             "prev_hash": prev_hash,
         }
         row_hash = sha256_hex(prev_hash + canonical_json(body))

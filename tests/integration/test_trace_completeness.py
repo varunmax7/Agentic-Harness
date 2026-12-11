@@ -46,8 +46,20 @@ def _assert_fully_traced(var_dir: Path, run_id: str) -> None:
     conn = connect(var_dir / "harness.db")
     try:
         check = check_run(conn, run_id, traces_dir=var_dir / "traces")
+        # I11's other clause, which §9.12.4's completeness check does not cover: the event
+        # also carries the ids of the span it was emitted inside, so the two records join in
+        # both directions. The console's trace-id link (§9.14.3) reads these columns.
+        untraced_rows = conn.execute(
+            "SELECT event_type FROM audit_events "
+            "WHERE run_id = ? AND traceable = 1 AND (trace_id IS NULL OR span_id IS NULL)",
+            (run_id,),
+        ).fetchall()
     finally:
         conn.close()
+    assert untraced_rows == [], (
+        "traceable audit events with no trace_id/span_id: "
+        f"{[r['event_type'] for r in untraced_rows]}"
+    )
     assert check.root_span_ended, "the final invocation's incident.run span must exist and end"
     assert check.traceable_events > 0, "a real run emits traceable audit events"
     assert check.missing_event_ids == (), (

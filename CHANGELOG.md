@@ -4,6 +4,29 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); phase-by-phase detail (every step, every
 gate's proof commands) lives in `PROGRESS.md` — this file is the release-facing summary.
 
+## [1.0.2] — 2026-12-11
+
+Found by actually running the app (`roc serve`, console + API) right after `1.0.1`.
+
+### Fixed
+
+- **Every traceable audit event now records the `trace_id`/`span_id` of the span it was
+  emitted inside** — I11's second clause, which had never been implemented: `RunCtx.trace_id`
+  and `.span_id` default to `None` and no call site ever set them, so all 60 rows in a live
+  `harness.db` had NULL in both columns. `audit.emit` reads them from the current span when
+  the ctx doesn't name them (an explicit ctx value still wins), which works precisely because
+  `1.0.1` put every traceable event inside its own span. The audit log and the trace now
+  cross-reference in **both** directions — verified on a live run: 26/26 events carry ids and
+  all 26 join to a span in `traces/<run_id>.jsonl` by `span_id`.
+- The console's trace-id copy button and "open in Phoenix" link (§9.14.3, added in P10) were
+  reading those NULL columns, so that part of the incident page had nothing to show on any
+  run ever made. It now gets a real trace id over the SSE stream.
+
+The ids are part of the hashed row, so new rows hash over real values while older NULL rows
+keep hashing over NULL — `roc audit verify` stays clean across the mixed chain (verified: 91
+events). `trace_completeness` and every evaluation number are unaffected: §9.12.4 defines
+completeness as spans ⊇ events by `roc.event_id`, which this doesn't touch.
+
 ## [1.0.1] — 2026-12-11
 
 Closes the one gate check `1.0.0` shipped failing: trace completeness. Instrumentation only

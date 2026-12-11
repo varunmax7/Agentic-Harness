@@ -95,3 +95,52 @@ def test_export_writes_jsonl_since_seq(conn, tmp_path):
     assert count == 2
     lines = out.read_text().splitlines()
     assert len(lines) == 2
+
+
+# ------------------------------------------------- I11: the row carries its span's ids
+
+
+def test_event_emitted_inside_a_span_records_that_spans_ids(conn, tmp_path):
+    """I11's second clause. The console's trace-id copy button and Phoenix link (§9.14.3)
+    read these columns, and `RunCtx` leaves them unset everywhere, so without this they are
+    NULL on every row."""
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    with telemetry.span("report.write") as sp:
+        audit_emit(conn, "report_written", {}, "agent", make_ctx(run_id="run-1"))
+        expected = sp.get_span_context()
+
+    row = conn.execute("SELECT trace_id, span_id, traceable FROM audit_events").fetchone()
+    assert row["traceable"] == 1
+    assert row["trace_id"] == format(expected.trace_id, "032x")
+    assert row["span_id"] == format(expected.span_id, "016x")
+    assert verify(conn) == 1, "the ids are inside the hash chain, which must still verify"
+
+
+def test_an_explicit_ctx_id_wins_over_the_current_span(conn, tmp_path):
+    from roc.harness import telemetry
+    from roc.settings import RocSettings
+
+    telemetry.init_tracing(RocSettings(var_dir=tmp_path, tracing="jsonl"))
+    with telemetry.span("report.write"):
+        audit_emit(
+            conn,
+            "report_written",
+            {},
+            "agent",
+            make_ctx(run_id="run-1", trace_id="deadbeef" * 4, span_id="feedface" * 2),
+        )
+
+    row = conn.execute("SELECT trace_id, span_id FROM audit_events").fetchone()
+    assert row["trace_id"] == "deadbeef" * 4
+    assert row["span_id"] == "feedface" * 2
+
+
+def test_event_emitted_outside_any_span_records_no_ids(conn):
+    """`roc audit`-style emissions with no run and no trace must stay NULL, not invent ids."""
+    audit_emit(conn, "halt_set", {}, "system", make_ctx())
+    row = conn.execute("SELECT trace_id, span_id FROM audit_events").fetchone()
+    assert row["trace_id"] is None
+    assert row["span_id"] is None
