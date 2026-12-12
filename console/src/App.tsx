@@ -2,6 +2,7 @@ import { NavLink, Route, Routes } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { AlertTriangle, ClipboardCheck, FlaskConical, Radio, ShieldAlert } from "lucide-react";
 import { api } from "@/api/client";
+import { AuthGate, SignedInAs } from "@/components/AuthGate";
 import { cn } from "@/lib/utils";
 import { IncidentsPage } from "@/pages/IncidentsPage";
 import { IncidentDetailPage } from "@/pages/IncidentDetailPage";
@@ -34,6 +35,14 @@ function HaltBanner() {
 
 export default function App() {
   return (
+    <AuthGate>
+      <Shell />
+    </AuthGate>
+  );
+}
+
+function Shell() {
+  return (
     <div className="flex min-h-screen">
       <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--color-border)] bg-[var(--color-surface)] p-4">
         <div className="mb-6 px-1">
@@ -60,6 +69,7 @@ export default function App() {
             </NavLink>
           ))}
         </nav>
+        <SignedInAs />
       </aside>
       <div className="flex min-h-screen flex-1 flex-col">
         <HaltBanner />

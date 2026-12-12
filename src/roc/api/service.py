@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from fastapi import HTTPException
 from langgraph.checkpoint.sqlite import SqliteSaver
 
 from roc.api.schemas import StartRunRequest
@@ -50,6 +51,30 @@ def app_config() -> dict[str, str]:
         "project": observability.project,
         "phoenix_ui_url": f"{ui_base}/projects",
     }
+
+
+def resolve_approver(principal: Any, requested: str | None) -> str:
+    """Whose name goes in the `approvals` table and the audit chain.
+
+    With auth on, the verified email — a request body cannot name its own approver, or
+    "approved by <x>" would prove nothing. A body that names *someone else* is refused
+    rather than silently overridden, so a mismatch surfaces as an error the caller can see
+    instead of a quietly rewritten record. With auth off (loopback, `v1.0`'s shape) the body
+    supplies it, because there is no identity to take it from.
+    """
+    from roc.api.auth import LOCAL_OPERATOR, auth_mode
+
+    if auth_mode() == "off" or principal == LOCAL_OPERATOR:
+        return requested or LOCAL_OPERATOR.email
+    authenticated = principal.email or principal.subject
+    if requested and requested.strip().lower() != authenticated.strip().lower():
+        raise HTTPException(
+            status_code=403,
+            detail=(
+                f"cannot record an approval as {requested!r} while signed in as {authenticated!r}"
+            ),
+        )
+    return str(authenticated)
 
 
 def list_scenarios() -> list[dict[str, str]]:

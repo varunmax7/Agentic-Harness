@@ -12,8 +12,13 @@ import type {
   StartRunRequest,
   StartRunResponse,
 } from "./types";
+import { accessToken } from "@/lib/supabase";
 
-const BASE = "/api";
+/**
+ * Same-origin by default (`roc serve` serves the console itself), overridable for the hosted
+ * split where the console is on Vercel and the API is on its own host (ADR 0009).
+ */
+export const BASE = (import.meta.env.VITE_API_BASE as string | undefined) ?? "/api";
 
 export class ApiError extends Error {
   constructor(
@@ -24,10 +29,20 @@ export class ApiError extends Error {
   }
 }
 
+/** `Authorization: Bearer <token>` when signed in; nothing when auth is off (ADR 0010). */
+export async function authHeaders(): Promise<Record<string, string>> {
+  const token = await accessToken();
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     ...init,
-    headers: { "Content-Type": "application/json", ...init?.headers },
+    headers: {
+      "Content-Type": "application/json",
+      ...(await authHeaders()),
+      ...init?.headers,
+    },
   });
   if (!res.ok) {
     let detail = res.statusText;

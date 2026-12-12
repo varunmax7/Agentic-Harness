@@ -10,10 +10,12 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from roc.api import service
+from roc.api.auth import auth_mode
 from roc.api.routers import admin, approvals, misc, runs
 from roc.api.routers import eval as eval_router
 from roc.api.worker import RunWorker
@@ -29,7 +31,8 @@ CONSOLE_DIST = Path(__file__).resolve().parents[3] / "console" / "dist"
 
 
 def create_app(*, var_dir: Path | None = None) -> FastAPI:
-    base_var_dir = var_dir or get_settings().var_dir
+    settings = get_settings()
+    base_var_dir = var_dir or settings.var_dir
     worker = RunWorker(var_dir=base_var_dir)
 
     @asynccontextmanager
@@ -45,6 +48,23 @@ def create_app(*, var_dir: Path | None = None) -> FastAPI:
     app = FastAPI(title="Resilient Ops Copilot", lifespan=lifespan)
     app.state.worker = worker
     app.state.var_dir = base_var_dir
+
+    # Same-origin when `roc serve` serves the console itself; the hosted split puts the
+    # console on its own domain (ADR 0009), so those origins are named explicitly rather
+    # than with a wildcard — `*` would let any page a signed-in approver visits call this
+    # API with their bearer token.
+    origins = [o.strip() for o in (settings.cors_origins or "").split(",") if o.strip()]
+    if origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=origins,
+            allow_credentials=True,
+            allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+            allow_headers=["Authorization", "Content-Type", "Last-Event-ID"],
+        )
+    logger.info(
+        "api: auth=%s, cors_origins=%s", auth_mode(settings), origins or "(same-origin only)"
+    )
 
     app.include_router(misc.router, prefix="/api")
     app.include_router(runs.router, prefix="/api")

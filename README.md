@@ -125,10 +125,16 @@ verify it. The honest summary:
 - **Not run here, needs real provider keys**: the real-LLM matrix and prompt A/B
   (`ROC_LLM_MODE=live`) — same constraint as `roc llm ping`. Oracle-mode numbers measure
   the harness, not model quality (ADR 0006).
-- **Not click-tested in a browser**: the console's backend contract (every API call it
-  makes) is verified over real HTTP in this environment; the rendered UI itself wasn't,
-  since no browser automation was available while it was built. Worth a manual pass
-  before you rely on it.
+- **Click-tested manually at `1.0.2`**: a human worked through the console's golden path
+  (start → approve → RESOLVED), a rejection, and the HALT switch, and each was verified
+  against the backend afterwards — approving wrote exactly one idempotent action, rejecting
+  wrote nothing, and HALT refused a write whose plan had already been approved. That pass
+  found two real UI defects, both listed in `PROGRESS.md`. No automated browser test exists.
+- **The hosted path is proven locally, not in production**: the Postgres store and
+  checkpointer are exercised against a real Postgres (`make test-postgres`), including a
+  crash at CR3 resumed by a different process, and the container is built and verified to
+  fail closed. Nothing has been deployed to Vercel/Fly/Supabase from this repo — that needs
+  accounts, and `docs/deployment.md` is the runbook.
 
 ## Troubleshooting
 
@@ -143,6 +149,37 @@ verify it. The honest summary:
 | `make console-build` fails on `npm ci` | Needs Node ≥ 20 and a lockfile-respecting `npm`; delete `console/node_modules` and retry if a previous partial install is in a bad state. |
 | A run is stuck `AWAITING_APPROVAL` forever | That's correct, not a bug, for `--approver human` — `roc approvals list --pending` then `roc approve <id> --by <name>` (or use the console's Approvals inbox). |
 | `var/HALT` exists and nothing will write | Intentional kill switch (I13) — `roc unhalt` (or the console's Chaos panel) once whatever triggered it is resolved. |
+
+## Deploying this
+
+`roc serve` binds `127.0.0.1` with no authentication, which is right for one operator at a
+keyboard and wrong for anything reachable. The hosted shape splits in three — console on
+Vercel, API + worker on Fly, shared state on Supabase Postgres — and **`docs/deployment.md`
+is the runbook**, with ADR 0009 (what moves to Postgres and what stays on the worker's disk)
+and ADR 0010 (who may approve a write) for the reasoning.
+
+The short version:
+
+```bash
+# rehearse the whole Postgres path locally, no accounts needed
+make postgres && make test-postgres
+ROC_DATABASE_URL=postgresql://roc:roc@127.0.0.1:5433/roc ROC_LLM_MODE=oracle \
+  ROC_EMBEDDINGS=hash uv run roc run --scenario S01 --approver auto
+
+docker build -t roc-api:test . && docker run --rm roc-api:test   # refuses: no auth configured
+```
+
+Three things worth knowing before you point it at the internet:
+
+- **It fails closed.** `roc serve` exits 2 rather than binding a public address with no
+  authentication configured, because an open `/api/approvals` would let anyone approve a
+  write — the one thing this system exists to prevent.
+- **Vercel cannot host the API.** A run is a multi-second background job owned by a thread
+  pool that outlives its HTTP request, and the worker needs a real filesystem for each run's
+  `world.db` and the `HALT` marker. Serverless gives neither.
+- **`roc eval` never follows `ROC_DATABASE_URL`.** Eval runs keep their own isolated store
+  (I10), so the evidence matrix stays reproducible and can't be polluted by — or pollute —
+  the deployment.
 
 ## Project layout
 

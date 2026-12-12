@@ -1,6 +1,6 @@
 [project]
 name = "resilient-ops-copilot"
-version = "1.0.2"
+version = "1.1.0"
 description = "Resilient Ops Copilot — agentic harness engineering capstone"
 requires-python = ">=3.11"
 dependencies = [
@@ -27,6 +27,7 @@ dependencies = [
   "sse-starlette",
   "psycopg[binary,pool]>=3.3.10",
   "langgraph-checkpoint-postgres>=3.3.0",
+  "pyjwt[crypto]>=2.15.1",
 ]
 
 [project.scripts]

@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import PlainTextResponse
 
 from roc.api import service
+from roc.api.auth import Principal, require_viewer
 from roc.api.deps import get_var_dir
 from roc.api.schemas import AppConfig, ScenarioSummary
 
@@ -23,12 +24,16 @@ def config() -> AppConfig:
 
 
 @router.get("/scenarios")
-def scenarios() -> list[ScenarioSummary]:
+def scenarios(_viewer: Principal = Depends(require_viewer)) -> list[ScenarioSummary]:
     return [ScenarioSummary(**s) for s in service.list_scenarios()]
 
 
 @router.get("/reports/{incident_id}")
-def report(incident_id: str, var_dir: Path = Depends(get_var_dir)) -> PlainTextResponse:
+def report(
+    incident_id: str,
+    var_dir: Path = Depends(get_var_dir),
+    _viewer: Principal = Depends(require_viewer),
+) -> PlainTextResponse:
     text = service.get_report(incident_id, var_dir)
     if text is None:
         raise HTTPException(status_code=404, detail=f"no report for incident {incident_id!r}")

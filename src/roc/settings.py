@@ -14,6 +14,18 @@ class RocSettings(BaseSettings):
     #: which is what every test, every eval run and every local `roc run` uses. Contains a
     #: password, so never log it: `redacted_database_url()` is what may be printed.
     database_url: str | None = None
+    #: Hosted-API authentication (ADR 0010). "auto" means "on when a Supabase project is
+    #: configured"; `roc serve` refuses a non-loopback bind unless it resolves to "supabase".
+    auth: Literal["auto", "off", "supabase"] = "auto"
+    #: `https://<ref>.supabase.co` — public, safe to log.
+    supabase_url: str | None = None
+    #: Only for a project still on the legacy HS256 JWT secret; asymmetric keys use the JWKS
+    #: endpoint and need nothing here. A secret: never log it.
+    supabase_jwt_secret: str | None = None
+    #: Comma-separated emails allowed to approve a write, resume a thread or set HALT.
+    approvers: str | None = None
+    #: Comma-separated extra origins the console may be served from (the Vercel URL).
+    cors_origins: str | None = None
     llm_mode: Literal["live", "oracle", "mock"] = "live"
     tracing: Literal["off", "jsonl", "phoenix"] = "off"
     embeddings: Literal["onnx", "hash"] = "onnx"

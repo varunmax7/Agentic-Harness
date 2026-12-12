@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSession } from "@/components/AuthGate";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/api/client";
 import type { ApprovalRequest } from "@/api/types";
@@ -8,7 +9,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input, Label } from "@/components/ui/input";
 
 function ApprovalCard({ request }: { request: ApprovalRequest }) {
-  const [approver, setApprover] = useState("");
+  // Signed in, the approver is the verified account rather than a typed string: the API
+  // records the token's email and refuses a body naming anyone else (ADR 0010). Locally
+  // there is no identity to take it from, so the field stays.
+  const { session } = useSession();
+  const signedInAs = session?.user.email ?? null;
+  const [typedApprover, setTypedApprover] = useState("");
+  const approver = signedInAs ?? typedApprover;
   const [comment, setComment] = useState("");
   const queryClient = useQueryClient();
 
@@ -74,8 +81,17 @@ function ApprovalCard({ request }: { request: ApprovalRequest }) {
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <Label>Approver name (required)</Label>
-            <Input value={approver} onChange={(e) => setApprover(e.target.value)} />
+            <Label>{signedInAs ? "Approving as" : "Approver name (required)"}</Label>
+            {signedInAs ? (
+              <div className="pt-2 font-mono-ids text-xs text-[var(--color-fg-muted)]">
+                {signedInAs}
+              </div>
+            ) : (
+              <Input
+                value={typedApprover}
+                onChange={(e) => setTypedApprover(e.target.value)}
+              />
+            )}
           </div>
           <div>
             <Label>Comment</Label>

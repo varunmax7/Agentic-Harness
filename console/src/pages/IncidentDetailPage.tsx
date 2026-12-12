@@ -40,7 +40,7 @@ export function IncidentDetailPage() {
     refetchInterval: (q) => (q.state.data && TERMINAL.has(q.state.data.status) ? false : 2000),
   });
   const { data: config } = useQuery({ queryKey: ["config"], queryFn: api.config });
-  const events = useAuditEvents(threadId);
+  const { events, error: streamError } = useAuditEvents(threadId);
 
   const traceId = useMemo(
     () => [...events].reverse().find((e) => e.trace_id)?.trace_id,
@@ -247,7 +247,11 @@ export function IncidentDetailPage() {
 
       <Section title="Live event timeline">
         {events.length === 0 ? (
-          <Empty>No events yet.</Empty>
+          // A failed stream used to render as "No events yet", which is the same thing the
+          // UI says for a run that has not emitted anything — say which it is.
+          <Empty>
+            {streamError ? `Event stream unavailable: ${streamError}` : "No events yet."}
+          </Empty>
         ) : (
           <ol className="flex max-h-64 flex-col gap-1 overflow-y-auto text-xs">
             {[...events].reverse().map((e) => (

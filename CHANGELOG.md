@@ -4,6 +4,62 @@ All notable changes to this project. Format loosely follows
 [Keep a Changelog](https://keepachangelog.com/); phase-by-phase detail (every step, every
 gate's proof commands) lives in `PROGRESS.md` — this file is the release-facing summary.
 
+## [1.1.0] — 2026-12-12
+
+Makes the app hostable: a Postgres backend for the shared state, authentication, and the
+container/Vercel configuration. `v1.0`'s local shape is unchanged — every default, every
+test and every eval run still uses SQLite under `var/` and needs no account.
+
+### Added
+
+- **Postgres backend for the harness store** (ADR 0009), behind `ROC_DATABASE_URL`.
+  `HarnessConn` is a Protocol, so `sqlite3.Connection` satisfies it structurally and all 115
+  query sites are untouched; `PgConn` translates `?` → `%s`, `INSERT OR IGNORE` →
+  `ON CONFLICT DO NOTHING` and `PRAGMA` → no-op, and refuses a literal `%` rather than
+  guessing. `begin_immediate` takes `pg_advisory_xact_lock`, without which two concurrent
+  writers fork the audit chain — measured at 41 distinct predecessors across 80 rows.
+- **Postgres checkpointer**, so a resume can happen on a different machine than the crash.
+  Proven: a run killed at CR3 left no checkpoint file on disk and a second process resumed it
+  to RESOLVED with one write in the world, not two.
+- **Supabase authentication** (ADR 0010): any signed-in user may watch; only an address in
+  `ROC_APPROVERS` may approve a write, resume a thread or set HALT. Tokens are verified
+  locally against the project's JWKS (ES256/RS256, or legacy HS256 when a secret is set).
+  `roc serve` exits 2 rather than binding a public address with no auth configured.
+- **The approver is the authenticated account.** `POST /api/approvals/{id}` took the approver
+  from the request body — a client naming its own approver, which makes "decided by <x>" in
+  the audit chain prove nothing. The verified email is now authoritative and a body naming
+  someone else is refused with 403.
+- Magic-link sign-in in the console, the signed-in address shown in the sidebar, and
+  `VITE_API_BASE` so the console can live on another origin. CORS names that origin
+  explicitly — never a wildcard, which with credentials would let any page a signed-in
+  approver visits call the API with their token.
+- `Dockerfile`, `fly.toml`, `console/vercel.json`, `docs/deployment.md` (the runbook), and a
+  `postgres`/`test-postgres` make target against a local pgvector container.
+
+### Fixed
+
+- **The console's live event timeline never showed anything.** `EventSource` cannot carry a
+  bearer token, so the hook was rewritten as a `fetch` + `ReadableStream` SSE reader — which
+  also fixed the original bug: the old `onerror` swallowed every failure, so a stream that
+  never connected rendered as "No events yet", identical to a run that had emitted nothing.
+  Failures now reach the page.
+- `build_deps` re-ran the schema migration with the SQLite dialect — redundant on SQLite,
+  fatal on Postgres.
+- Every `roc audit`/`roc approvals`/`roc state` command opened the SQLite file directly, so
+  with a DSN configured the CLI read an empty local database while the service wrote to
+  Postgres: `roc audit verify` reported "0 events verified" against a store holding 31.
+- A dangling `see "Deploying this" below` cross-reference in `README.md` now has its section.
+
+### Known limitations
+
+- The API image is ~2.5 GB (litellm 227 MB, kubernetes 119 MB via chromadb). Moving
+  chromadb/onnxruntime/matplotlib to optional extras would roughly halve it; not done because
+  it risks the eval tooling for no deployment benefit.
+- One machine only: a Fly volume is per-machine, and two would own different per-run state
+  while sharing one Postgres. Long-term memory is still Chroma on that volume, not pgvector.
+- Nothing has actually been deployed from this repo — that needs accounts. The Postgres path,
+  the container and the fail-closed bind are all verified locally.
+
 ## [1.0.2] — 2026-12-11
 
 Found by actually running the app (`roc serve`, console + API) right after `1.0.1`.

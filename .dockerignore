@@ -1,0 +1,14 @@
+# Keep the build context small and secrets out of the image.
+.env
+.git
+.venv
+var
+console/node_modules
+console/dist
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.hypothesis
+tests
+docs
+**/__pycache__

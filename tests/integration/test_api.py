@@ -240,3 +240,117 @@ def test_api_only_when_console_dist_is_missing(
     with TestClient(app_module.create_app(var_dir=tmp_path)) as client:
         assert client.get("/api/health").status_code == 200
         assert client.get("/").status_code == 404
+
+
+# ------------------------------------------------------------------ auth (ADR 0010)
+
+
+def _as(principal: Any) -> Any:
+    """A `principal_resolver` that signs every request in as `principal`.
+
+    The real resolver verifies a Supabase JWT against the project's JWKS, which needs a
+    project and a network call. This overrides the one seam `principal_from_request` exposes,
+    so the authorised and refused paths are testable offline.
+    """
+    return lambda _request: principal
+
+
+def _authed_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, principal: Any) -> Any:
+    monkeypatch.setenv("ROC_LLM_MODE", "oracle")
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+    monkeypatch.setenv("ROC_AUTH", "supabase")
+    monkeypatch.setenv("ROC_SUPABASE_URL", "https://example.supabase.co")
+    app = create_app(var_dir=tmp_path)
+    app.state.principal_resolver = _as(principal)
+    return TestClient(app)
+
+
+def test_a_viewer_can_read_but_not_approve_or_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The two levels of ADR 0010: reading an incident and approving a write are different
+    acts, and only the second needs the allowlist."""
+    from roc.api.auth import Principal
+
+    viewer = Principal(subject="u1", email="watcher@example.com", is_approver=False)
+    with _authed_client(tmp_path, monkeypatch, viewer) as client:
+        assert client.get("/api/runs").status_code == 200
+        assert client.get("/api/admin/halt").status_code == 200
+
+        refused = client.put("/api/admin/halt", json={"on": True, "reason": "nope"})
+        assert refused.status_code == 403
+        assert "not an approver" in refused.json()["detail"]
+        assert client.get("/api/admin/halt").json()["on"] is False, "the refusal changed nothing"
+
+        decision = client.post(
+            "/api/approvals/APR-does-not-exist",
+            json={"decision": "approved", "approver": "watcher@example.com"},
+        )
+        assert decision.status_code == 403, "authorisation is checked before the 404"
+
+
+def test_an_approver_can_set_and_clear_halt(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from roc.api.auth import Principal
+
+    approver = Principal(subject="u2", email="oncall@example.com", is_approver=True)
+    with _authed_client(tmp_path, monkeypatch, approver) as client:
+        on = client.put("/api/admin/halt", json={"on": True, "reason": "testing I13"})
+        assert on.status_code == 200
+        assert on.json()["on"] is True
+        off = client.put("/api/admin/halt", json={"on": False})
+        assert off.status_code == 200
+        assert off.json()["on"] is False
+
+
+def test_an_approval_cannot_be_recorded_under_someone_elses_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The audit chain must name the authenticated account. A body claiming a different
+    approver is refused rather than silently rewritten, so the attempt is visible."""
+    from roc.api.auth import Principal
+
+    approver = Principal(subject="u3", email="oncall@example.com", is_approver=True)
+    with _authed_client(tmp_path, monkeypatch, approver) as client:
+        impersonated = client.post(
+            "/api/approvals/APR-whatever",
+            json={"decision": "approved", "approver": "someone.else@example.com"},
+        )
+        assert impersonated.status_code == 403
+        assert "while signed in as" in impersonated.json()["detail"]
+
+
+def test_missing_token_is_401_when_auth_is_on(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No `principal_resolver` override here: the real dependency runs and finds no token."""
+    monkeypatch.setenv("ROC_LLM_MODE", "oracle")
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+    monkeypatch.setenv("ROC_AUTH", "supabase")
+    monkeypatch.setenv("ROC_SUPABASE_URL", "https://example.supabase.co")
+    with TestClient(create_app(var_dir=tmp_path)) as client:
+        assert client.get("/api/runs").status_code == 401
+        assert client.get("/api/health").status_code == 200, "health must stay probe-able"
+
+
+def test_auth_off_keeps_the_local_single_operator_behaviour(client: Any) -> None:
+    """The `v1.0` shape, unchanged: loopback with no Supabase project needs no token, and the
+    body still supplies the approver name because there is no identity to take it from."""
+    assert client.get("/api/runs").status_code == 200
+    assert client.put("/api/admin/halt", json={"on": True, "reason": "local"}).status_code == 200
+    assert client.put("/api/admin/halt", json={"on": False}).status_code == 200
+
+
+def test_refuses_to_serve_in_the_open_without_auth() -> None:
+    from roc.api.auth import AuthNotConfigured, require_auth_for_bind
+    from roc.settings import RocSettings
+
+    open_bind = RocSettings(auth="auto", supabase_url=None)
+    require_auth_for_bind("127.0.0.1", open_bind)  # loopback is fine with no auth
+    require_auth_for_bind("localhost", open_bind)
+    with pytest.raises(AuthNotConfigured, match="refusing to serve"):
+        require_auth_for_bind("0.0.0.0", open_bind)
+
+    configured = RocSettings(auth="auto", supabase_url="https://example.supabase.co")
+    require_auth_for_bind("0.0.0.0", configured)  # with auth, a public bind is allowed

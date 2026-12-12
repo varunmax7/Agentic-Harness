@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from sse_starlette.sse import EventSourceResponse
 
 from roc.api import service
+from roc.api.auth import Principal, require_approver, require_viewer
 from roc.api.deps import get_var_dir, get_worker
 from roc.api.schemas import AcceptedResponse, RunSummary, StartRunRequest, StartRunResponse
 from roc.api.worker import RunWorker
@@ -25,18 +26,27 @@ _POLL_INTERVAL_S = 1.0
 def start_run(
     req: StartRunRequest,
     worker: RunWorker = Depends(get_worker),
+    _viewer: Principal = Depends(require_viewer),
 ) -> StartRunResponse:
     run_cfg = service.start_run(req, worker)
     return StartRunResponse(run_id=run_cfg.run_id, thread_id=run_cfg.thread_id)
 
 
 @router.get("")
-def list_runs(status: str | None = None, var_dir: Path = Depends(get_var_dir)) -> list[RunSummary]:
+def list_runs(
+    status: str | None = None,
+    var_dir: Path = Depends(get_var_dir),
+    _viewer: Principal = Depends(require_viewer),
+) -> list[RunSummary]:
     return [RunSummary(**row) for row in service.list_runs(status, var_dir)]
 
 
 @router.get("/{thread_id}")
-def get_run(thread_id: str, var_dir: Path = Depends(get_var_dir)) -> dict[str, Any]:
+def get_run(
+    thread_id: str,
+    var_dir: Path = Depends(get_var_dir),
+    _viewer: Principal = Depends(require_viewer),
+) -> dict[str, Any]:
     snapshot = service.get_run_snapshot(thread_id, var_dir)
     if snapshot is None:
         raise HTTPException(status_code=404, detail=f"no run for thread {thread_id!r}")
@@ -48,6 +58,7 @@ def resume_run(
     thread_id: str,
     worker: RunWorker = Depends(get_worker),
     var_dir: Path = Depends(get_var_dir),
+    _approver: Principal = Depends(require_approver),
 ) -> AcceptedResponse:
     if not service.thread_exists(thread_id, var_dir):
         raise HTTPException(status_code=404, detail=f"no run for thread {thread_id!r}")

@@ -1,0 +1,64 @@
+# Fly.io config for the ROC API + worker (ADR 0009).
+#
+# Vercel cannot host this half: a run is a multi-second background job owned by a thread pool
+# that outlives the request which started it, and the worker needs a real filesystem for the
+# per-run world.db, traces and the HALT marker. Fly gives both — a long-lived process and a
+# volume — which is the whole reason the topology is three parties rather than two.
+#
+#   fly launch --no-deploy --name <your-app>     # or edit `app` below
+#   fly volumes create roc_data --size 1 --region sin
+#   fly secrets set ROC_DATABASE_URL='postgresql://...' \
+#                   ROC_SUPABASE_URL='https://<ref>.supabase.co' \
+#                   ROC_APPROVERS='you@example.com' \
+#                   ROC_CORS_ORIGINS='https://<your-console>.vercel.app'
+#   fly deploy
+
+app = "roc-api"
+primary_region = "sin"            # match the Supabase project's region (ap-southeast-1)
+
+[build]
+  dockerfile = "Dockerfile"
+
+[env]
+  ROC_VAR_DIR = "/data"
+  ROC_LLM_MODE = "oracle"         # no provider keys needed; set "live" once keys are in secrets
+  ROC_EMBEDDINGS = "hash"         # keeps the 90 MB ONNX model out of the image and off boot
+  ROC_TRACING = "jsonl"
+  # Secrets (never here): ROC_DATABASE_URL, ROC_SUPABASE_URL, ROC_APPROVERS,
+  # ROC_CORS_ORIGINS, and any provider keys. Use `fly secrets set`.
+
+[[mounts]]
+  source = "roc_data"
+  destination = "/data"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "suspend"
+  auto_start_machines = true
+  # One machine, deliberately: the volume is per-machine, and two machines would each own a
+  # different `/data` (different world.db files and a different HALT marker) while sharing one
+  # Postgres. The approval/audit state is shared and safe; the per-run scratch is not.
+  min_machines_running = 1
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 50
+    hard_limit = 100
+
+[checks]
+  [checks.health]
+    type = "http"
+    port = 8080
+    method = "GET"
+    path = "/api/health"
+    interval = "15s"
+    timeout = "5s"
+    grace_period = "20s"
+
+[[vm]]
+  # The graph holds the simulated world, Chroma and a run's state in memory; 512 MB is tight
+  # once chromadb is imported.
+  memory = "1gb"
+  cpu_kind = "shared"
+  cpus = 1

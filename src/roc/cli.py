@@ -1643,6 +1643,18 @@ def serve_cmd(
     import uvicorn
 
     from roc.api.app import create_app
+    from roc.api.auth import AuthNotConfigured, auth_mode, require_auth_for_bind
+    from roc.settings import redacted_database_url
 
-    console.print(f"serving on http://{host}:{port} (var dir: {get_settings().var_dir})")
+    settings = get_settings()
+    try:
+        require_auth_for_bind(host, settings)
+    except AuthNotConfigured as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2) from exc
+
+    console.print(
+        f"serving on http://{host}:{port} (var dir: {settings.var_dir}, "
+        f"auth: {auth_mode(settings)}, store: {redacted_database_url(settings.database_url)})"
+    )
     uvicorn.run(create_app(), host=host, port=port, log_level="info")
