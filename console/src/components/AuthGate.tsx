@@ -6,13 +6,19 @@
  * session, because every API call would 401 anyway and an empty console looks like a broken
  * one.
  *
- * Magic link rather than a password: the approver allowlist is a list of email addresses
- * (`ROC_APPROVERS`), so proving control of the address is exactly the check that matters, and
- * there is no password for this app to store, leak or reset.
+ * Email + password, not a magic link. A link has to come back to a configured redirect URL,
+ * and when that is wrong it fails *after* the user has left the app — the first sign-in
+ * attempt landed on `localhost` and looked broken. A password round-trips entirely inside the
+ * page, so there is nothing to misconfigure. Supabase stores and checks it; this app never
+ * sees or keeps it.
+ *
+ * Users are created in the Supabase dashboard (Authentication -> Users -> Add user), which is
+ * also the only place they can be removed — there is deliberately no self-service sign-up,
+ * because an address has to be in `ROC_APPROVERS` to do anything but watch anyway.
  */
 import { useEffect, useState, type ReactNode } from "react";
 import type { Session } from "@supabase/supabase-js";
-import { LogIn, Mail } from "lucide-react";
+import { LogIn } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { authEnabled, supabase } from "@/lib/supabase";
@@ -39,21 +45,23 @@ export function useSession(): { session: Session | null; loading: boolean } {
 
 function SignIn() {
   const [email, setEmail] = useState("");
-  const [sent, setSent] = useState(false);
+  const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const send = async () => {
-    if (!supabase || !email.trim()) return;
+  const canSubmit = email.trim().length > 3 && password.length > 0 && !busy;
+
+  const signIn = async () => {
+    if (!supabase || !canSubmit) return;
     setBusy(true);
     setError(null);
-    const { error: sendError } = await supabase.auth.signInWithOtp({
+    const { error: signInError } = await supabase.auth.signInWithPassword({
       email: email.trim(),
-      options: { emailRedirectTo: window.location.origin },
+      password,
     });
     setBusy(false);
-    if (sendError) setError(sendError.message);
-    else setSent(true);
+    // On success `onAuthStateChange` swaps this screen out, so there is nothing to do here.
+    if (signInError) setError(signInError.message);
   };
 
   return (
@@ -64,39 +72,35 @@ function SignIn() {
           Sign in to view incidents. Approving a write, resuming a thread and the HALT switch
           additionally require an allowlisted address.
         </p>
-        {sent ? (
-          <div className="flex items-start gap-2 rounded-md border border-[var(--color-border)] p-3 text-xs">
-            <Mail className="mt-0.5 h-4 w-4 shrink-0 text-[var(--color-status-resolved)]" />
-            <span>
-              Check <span className="font-mono-ids">{email}</span> for a sign-in link. You can
-              close this tab; the link opens the console signed in.
-            </span>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-3">
-            <Input
-              type="email"
-              autoComplete="email"
-              placeholder="you@example.com"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") void send();
-              }}
-            />
-            <Button onClick={() => void send()} disabled={busy || !email.trim()}>
-              <LogIn className="mr-2 h-4 w-4" />
-              {busy ? "Sending…" : "Email me a sign-in link"}
-            </Button>
-            {error && (
-              <div className="text-xs text-[var(--color-status-failed)]">{error}</div>
-            )}
-          </div>
-        )}
+        <div className="flex flex-col gap-3">
+          <Input
+            type="email"
+            autoComplete="username"
+            placeholder="you@example.com"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+          />
+          <Input
+            type="password"
+            autoComplete="current-password"
+            placeholder="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void signIn();
+            }}
+          />
+          <Button onClick={() => void signIn()} disabled={!canSubmit}>
+            <LogIn className="mr-2 h-4 w-4" />
+            {busy ? "Signing in…" : "Sign in"}
+          </Button>
+          {error && <div className="text-xs text-[var(--color-status-failed)]">{error}</div>}
+        </div>
       </div>
     </div>
   );
 }
+
 
 export function AuthGate({ children }: { children: ReactNode }) {
   const { session, loading } = useSession();

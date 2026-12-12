@@ -36,8 +36,11 @@ it a file keeps the invariant exactly as it is tested).
 2. **Connect** → copy the **Session pooler** URI. Not the direct connection (IPv6-only for
    new projects without the IPv4 add-on) and not the transaction pooler on 6543 (the
    LangGraph checkpointer prepares statements, which pgbouncer's transaction mode drops).
-3. Authentication → Providers → keep **Email** on; Magic Link is what the console uses.
-4. Authentication → URL Configuration → add the Vercel URL to redirect URLs (after step 3).
+3. Authentication → Providers → keep **Email** on.
+4. Authentication → **Users** → **Add user** → **Create new user**, with **Auto Confirm User**
+   ticked. That is the only way an account is created: the console signs in with email and
+   password and has no sign-up form (ADR 0010). No Site URL or redirect configuration is
+   needed, because nothing redirects.
 
 The schema needs no SQL from you: `open_harness_db` applies it on first connect
 (`CREATE TABLE IF NOT EXISTS`, no destructive migrations), and the checkpointer runs its own

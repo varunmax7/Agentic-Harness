@@ -43,9 +43,13 @@ container's own `CMD` binds `0.0.0.0`, so forgetting `ROC_SUPABASE_URL` stops th
 at boot instead of publishing an open console. Verified inside the built image, not just
 locally.
 
-**Magic-link email, not passwords.** The allowlist is a list of email addresses, so proving
-control of the address is exactly the check that matters; there is no password for this app
-to store, leak, or reset.
+**Email and password, not a magic link.** Magic link was tried first and reverted: a link has
+to return to a configured redirect URL, and Supabase's default is `localhost:3000`, so the
+very first sign-in attempt failed *after* the user had left the app — a dead `localhost` tab,
+with nothing in the console to explain it. A password round-trips inside the page, so there is
+no redirect to misconfigure. Supabase stores and verifies it; this app never sees it. Users
+are created in the Supabase dashboard; there is deliberately no self-service sign-up, since an
+address must be in `ROC_APPROVERS` to do anything but watch.
 
 **Tokens are verified locally against the project's JWKS** (ES256/RS256, the default for new
 Supabase projects), with the legacy HS256 shared secret supported when

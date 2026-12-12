@@ -29,7 +29,7 @@ test and every eval run still uses SQLite under `var/` and needs no account.
   from the request body — a client naming its own approver, which makes "decided by <x>" in
   the audit chain prove nothing. The verified email is now authoritative and a body naming
   someone else is refused with 403.
-- Magic-link sign-in in the console, the signed-in address shown in the sidebar, and
+- Email/password sign-in in the console, the signed-in address shown in the sidebar, and
   `VITE_API_BASE` so the console can live on another origin. CORS names that origin
   explicitly — never a wildcard, which with credentials would let any page a signed-in
   approver visits call the API with their token.
