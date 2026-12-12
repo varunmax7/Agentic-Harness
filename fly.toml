@@ -13,7 +13,7 @@
 #                   ROC_CORS_ORIGINS='https://<your-console>.vercel.app'
 #   fly deploy
 
-app = "roc-api"
+app = "roc-api-varun"
 primary_region = "sin"            # match the Supabase project's region (ap-southeast-1)
 
 [build]

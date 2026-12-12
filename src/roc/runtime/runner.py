@@ -205,7 +205,7 @@ class Runner:
         """
         if self.deps.run_cfg.run_set_id is not None:
             return None
-        return get_settings().database_url
+        return get_settings().database_url or None
 
     @contextmanager
     def _checkpointer(self) -> Iterator[Any]:
@@ -217,7 +217,7 @@ class Runner:
         SQLite file is on one machine's disk; the Postgres table is not.
         """
         dsn = self._checkpoints_in_postgres()
-        if dsn is None:
+        if not dsn:
             with SqliteSaver.from_conn_string(str(self._checkpoint_path())) as saver:
                 yield saver
             return

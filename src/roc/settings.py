@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 from typing import Literal
 
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -31,6 +32,28 @@ class RocSettings(BaseSettings):
     embeddings: Literal["onnx", "hash"] = "onnx"
     phoenix_endpoint: str = "http://localhost:6006"
     log_json: bool = False
+
+    @field_validator(
+        "database_url",
+        "supabase_url",
+        "supabase_jwt_secret",
+        "approvers",
+        "cors_origins",
+        mode="before",
+    )
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """`ROC_DATABASE_URL=` means "no DSN", not "a DSN that is the empty string".
+
+        An env var is the only way to override a value already in `.env` (env vars outrank
+        the dotenv file), so blanking one is how the test suite and CI opt out of a
+        developer's configuration. Without this, `""` is truthy-adjacent enough to slip past
+        an `is None` check — which is exactly how the checkpointer ended up handing psycopg
+        an empty DSN and connecting to a local unix socket.
+        """
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
 
 def get_settings() -> RocSettings:

@@ -9,7 +9,9 @@ import pytest
 
 from roc.harness.db import (
     _DDL_PG,
+    _DDL_PG_TABLES,
     _DDL_SQLITE,
+    HARNESS_TABLES,
     backend_for,
     to_pg_placeholders,
     to_pg_sql,
@@ -48,17 +50,33 @@ def test_a_literal_percent_is_refused_rather_than_guessed() -> None:
         to_pg_placeholders("SELECT 1 WHERE tool LIKE '%job%'")
 
 
-def test_only_the_identity_column_differs_between_the_two_schemas() -> None:
-    """If the schemas ever diverge further, this is the test that says so — the Postgres DDL
-    is derived from the SQLite one by exactly one substitution."""
+def test_only_the_identity_column_differs_between_the_two_table_schemas() -> None:
+    """The tables are the same on both backends bar one column type; if they ever diverge
+    further, this is the test that says so."""
     assert "seq INTEGER PRIMARY KEY AUTOINCREMENT" in _DDL_SQLITE
-    assert "seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" in _DDL_PG
-    assert "AUTOINCREMENT" not in _DDL_PG
-    normalised = _DDL_PG.replace(
+    assert "seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY" in _DDL_PG_TABLES
+    assert "AUTOINCREMENT" not in _DDL_PG_TABLES
+    normalised = _DDL_PG_TABLES.replace(
         "seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
         "seq INTEGER PRIMARY KEY AUTOINCREMENT",
     )
     assert normalised == _DDL_SQLITE
+
+
+def test_the_postgres_schema_locks_every_table_against_a_rest_api() -> None:
+    """Postgres gets more than the tables: RLS on each one, with no policies.
+
+    A Data API over the same database (Supabase's PostgREST) reaches tables created by raw
+    DDL with the project's *public* key unless RLS says otherwise — measured on a real
+    project, it could read the audit log and PATCH an approval to "approved". SQLite has no
+    such exposure, which is why only the Postgres schema carries this.
+    """
+    for table in HARNESS_TABLES:
+        assert f"ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" in _DDL_PG
+    assert "REVOKE ALL ON TABLE" in _DDL_PG
+    # Conditional, because a plain Postgres has no `anon`/`authenticated` roles to revoke from.
+    assert "FROM pg_roles WHERE rolname = role_name" in _DDL_PG
+    assert _DDL_PG.startswith(_DDL_PG_TABLES), "the hardening is appended, not interleaved"
 
 
 def test_backend_is_chosen_by_the_presence_of_a_dsn() -> None:

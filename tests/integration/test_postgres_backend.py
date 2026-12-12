@@ -249,3 +249,31 @@ def test_an_eval_run_stays_on_sqlite_even_with_a_dsn_set(tmp_path, monkeypatch) 
     finally:
         conn.close()
     assert in_postgres == 0, "an eval run must leave the shared Postgres untouched"
+
+
+@needs_pg
+def test_the_schema_shuts_a_rest_api_out_of_these_tables(pg) -> None:
+    """Row-level security on every harness table, with no policies (ADR 0009).
+
+    Found on a real Supabase project: tables created by raw DDL do *not* get RLS (only
+    dashboard-created ones do), so the project's **publishable** key — public by design, and
+    shipped inside the console's JS bundle — could read every audit row and `PATCH` an
+    approval to "approved". That forges a human decision (I2) and rewrites the tamper-evident
+    chain. RLS with no policies denies PostgREST's `anon`/`authenticated` roles everything,
+    while the harness is unaffected because it owns the tables and Postgres exempts a table's
+    owner from RLS.
+    """
+    from roc.harness.db import HARNESS_TABLES
+
+    rows = pg.execute(
+        "SELECT relname, relrowsecurity FROM pg_class WHERE relname = ANY(?)",
+        (list(HARNESS_TABLES),),
+    ).fetchall()
+    found = {r["relname"]: r["relrowsecurity"] for r in rows}
+    assert set(found) == set(HARNESS_TABLES), f"missing tables: {set(HARNESS_TABLES) - set(found)}"
+    unprotected = [name for name, enabled in found.items() if not enabled]
+    assert unprotected == [], f"RLS off — a Data API could read/write these: {unprotected}"
+
+    # The owner must still be able to work, or the harness locks itself out.
+    audit.emit(pg, "tool_called", {}, "agent", _ctx(), event_id="rls-check")
+    assert audit.verify(pg) == 1

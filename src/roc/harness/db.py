@@ -130,10 +130,43 @@ CREATE TABLE IF NOT EXISTS audit_events (
 #: The same schema for Postgres. Spelled out rather than regex-translated: `seq` is the only
 #: column whose type differs (`INTEGER … AUTOINCREMENT` is SQLite's rowid alias; Postgres
 #: wants an identity column), and a schema is worth reading literally.
-_DDL_PG = _DDL_SQLITE.replace(
+_DDL_PG_TABLES = _DDL_SQLITE.replace(
     "seq INTEGER PRIMARY KEY AUTOINCREMENT",
     "seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY",
 )
+
+HARNESS_TABLES = ("runs", "incidents", "approvals", "action_log", "audit_events", "schema_version")
+
+#: Shut these tables out of any REST/Data API layered over the same database.
+#:
+#: Measured on a real Supabase project before this existed: the project's *publishable* key —
+#: which is public by design and ships inside the console's JavaScript bundle — could read
+#: every audit row and `PATCH` an approval to "approved". That forges a human decision (I2)
+#: and rewrites the supposedly tamper-evident chain, which would make the central claim of
+#: this system false in the one deployment anyone can see. Tables created through Supabase's
+#: dashboard get RLS enabled for them; tables created by raw DDL, like these, do not.
+#:
+#: Enabling RLS with **no policies** denies everything to the `anon`/`authenticated` roles
+#: PostgREST uses, while the harness itself is unaffected: it connects as the role that owns
+#: these tables, and Postgres exempts a table's owner from RLS unless
+#: `FORCE ROW LEVEL SECURITY` is set. The `REVOKE` is defence in depth for the same roles, and
+#: is conditional because a plain Postgres (the local container, CI) has no such roles.
+_DDL_PG_HARDENING = (
+    "".join(f"\nALTER TABLE {table} ENABLE ROW LEVEL SECURITY;" for table in HARNESS_TABLES)
+    + f"""
+DO $$
+DECLARE role_name text;
+BEGIN
+    FOREACH role_name IN ARRAY ARRAY['anon', 'authenticated'] LOOP
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+            EXECUTE format('REVOKE ALL ON TABLE {", ".join(HARNESS_TABLES)} FROM %I', role_name);
+        END IF;
+    END LOOP;
+END $$;
+"""
+)
+
+_DDL_PG = _DDL_PG_TABLES + _DDL_PG_HARDENING
 
 
 def to_pg_placeholders(sql: str) -> str:
