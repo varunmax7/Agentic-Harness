@@ -15,7 +15,7 @@ are needed; those steps are marked **[you]** because they need a login this repo
 │ Supabase JS  │        │   per-run world.db │       │  action_log          │
 │  (sign-in)   │        │   traces, reports  │       │  runs, incidents     │
 └──────────────┘        │   var/HALT         │       │  checkpoints*        │
-       │                └────────────────────┘       │ Auth (magic link)    │
+       │                └────────────────────┘       │ Auth (email+password)│
        └───────────── user's JWT ──────────────────-> └──────────────────────┘
 ```
 
@@ -91,8 +91,9 @@ vercel --prod
 anon key is meant to ship in a browser. The API never trusts it — it verifies the *user's*
 JWT against the project's JWKS.
 
-Then put the resulting Vercel URL into `ROC_CORS_ORIGINS` on Fly (step 2) and
-Supabase's redirect URLs (step 1.4), and redeploy the API.
+Then put the resulting Vercel URL into `ROC_CORS_ORIGINS` on Fly (step 2) and redeploy the
+API — `fly secrets set` restarts the machine by itself. Nothing needs Supabase's redirect
+URLs, because password sign-in never leaves the page.
 
 ## Running it the same way locally first
 
