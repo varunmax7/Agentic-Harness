@@ -240,7 +240,12 @@ def build_deps(
     # `open_harness_db` already applies the schema for whichever backend it opened — this
     # used to re-run `migrate()` here, which was redundant on SQLite and wrong on Postgres
     # (it would re-apply the SQLite DDL, AUTOINCREMENT and all).
-    harness_conn = open_harness_db(base_var_dir)
+    # An eval run keeps its store local whatever `ROC_DATABASE_URL` says (I10, ADR 0009):
+    # `roc eval` reads each run's rows back from its own `var_dir`, and 80 matrix runs sharing
+    # one Postgres would both break that isolation and leave the matrix reading an empty file.
+    harness_conn = open_harness_db(
+        base_var_dir, backend="sqlite" if run_cfg.run_set_id is not None else None
+    )
 
     spec = load_scenario(DEFAULT_SCENARIOS_DIR / f"{run_cfg.scenario_id}.yaml")
     if (run_dir / "world.db").exists():

@@ -19,7 +19,8 @@ invocation that never saw the original `RunConfig`. Each run gets its own `Harne
 """
 
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from enum import StrEnum
@@ -43,6 +44,19 @@ from roc.knowledge.scenarios import DEFAULT_SCENARIOS_DIR, load_scenario
 from roc.settings import get_settings
 
 ApproverMode = Literal["auto", "scripted", "human"]
+
+#: DSNs whose checkpoint tables this process has already migrated. `PostgresSaver.setup()`
+#: "MUST be called the first time the checkpointer is used" (its own docstring) and runs
+#: migrations; `_with_graph` opens a checkpointer several times per run, so calling it every
+#: time would add a round trip per interaction for no benefit.
+_CHECKPOINT_TABLES_READY: set[str] = set()
+
+
+def _ensure_checkpoint_tables(saver: Any, dsn: str) -> None:
+    if dsn in _CHECKPOINT_TABLES_READY:
+        return
+    saver.setup()
+    _CHECKPOINT_TABLES_READY.add(dsn)
 
 
 class RunStatus(StrEnum):
@@ -182,10 +196,50 @@ class Runner:
             "status": IncidentStatus.OPEN.value,
         }
 
+    def _checkpoints_in_postgres(self) -> str | None:
+        """The DSN to checkpoint into, or None for the SQLite file (ADR 0009).
+
+        An eval run keeps its checkpoints local whatever `ROC_DATABASE_URL` says, for the
+        same reason its harness store does: I10 gives every run its own isolated state, and
+        80 matrix runs sharing one checkpoint table is not that.
+        """
+        if self.deps.run_cfg.run_set_id is not None:
+            return None
+        return get_settings().database_url
+
+    @contextmanager
+    def _checkpointer(self) -> Iterator[Any]:
+        """One checkpointer for one graph interaction, on whichever backend is configured.
+
+        §9.8.5: each interaction opens its own connection, so a crash mid-invoke leaves
+        nothing but the last *committed* checkpoint behind. That is also what makes a resume
+        from a *different* container possible once the checkpoints live in Postgres — the
+        SQLite file is on one machine's disk; the Postgres table is not.
+        """
+        dsn = self._checkpoints_in_postgres()
+        if dsn is None:
+            with SqliteSaver.from_conn_string(str(self._checkpoint_path())) as saver:
+                yield saver
+            return
+
+        import psycopg
+        from langgraph.checkpoint.postgres import PostgresSaver
+        from psycopg.rows import dict_row
+
+        # Not `PostgresSaver.from_conn_string`: that hardcodes `prepare_threshold=0`, which
+        # prepares every statement on first use and breaks behind a transaction-mode pooler
+        # (the next transaction gets a different server connection and the prepared statement
+        # is gone). Building the connection here keeps the deployment working on either of
+        # Supabase's pooler ports rather than depending on which one was pasted.
+        with psycopg.connect(
+            dsn, autocommit=True, prepare_threshold=None, row_factory=dict_row
+        ) as conn:
+            pg_saver = PostgresSaver(conn)
+            _ensure_checkpoint_tables(pg_saver, dsn)
+            yield pg_saver
+
     def _with_graph(self, fn: Callable[[Any], Any]) -> Any:
-        """§9.8.5: every graph interaction opens its own `SqliteSaver` connection, so a crash
-        mid-invoke leaves nothing but the last *committed* checkpoint on disk."""
-        with SqliteSaver.from_conn_string(str(self._checkpoint_path())) as saver:
+        with self._checkpointer() as saver:
             compiled = build_graph(self.deps).compile(checkpointer=saver)
             return fn(compiled)
 

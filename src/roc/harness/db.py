@@ -214,7 +214,19 @@ class PgConn:
         import psycopg
         from psycopg.rows import dict_row
 
-        self._conn = psycopg.connect(dsn, autocommit=True, row_factory=dict_row)
+        self._conn = psycopg.connect(
+            dsn,
+            autocommit=True,
+            row_factory=dict_row,
+            # Supabase is reached through pgbouncer. In transaction mode it hands a different
+            # server connection to each transaction, so a prepared statement cached on one
+            # is gone on the next ("prepared statement ... does not exist"). psycopg starts
+            # preparing a statement automatically after it has seen it five times, which is
+            # exactly often enough for the harness's hot queries to hit this in production
+            # and never in a short test. Disabled rather than relying on the connection
+            # string naming a session-mode port.
+            prepare_threshold=None,
+        )
 
     def execute(self, sql: str, parameters: Sequence[Any] = (), /) -> HarnessCursor:
         if sql.lstrip()[:6].upper() == "PRAGMA":

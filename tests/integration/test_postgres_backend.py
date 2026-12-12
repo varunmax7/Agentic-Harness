@@ -178,3 +178,74 @@ def test_approval_decided_once_stays_decided(pg) -> None:
         "SELECT COUNT(*) AS c FROM audit_events WHERE event_type = ?", ("approval_decision",)
     ).fetchone()["c"]
     assert decisions == 1
+
+
+@needs_pg
+def test_a_run_resolves_with_its_store_and_checkpoints_in_postgres(tmp_path, monkeypatch) -> None:
+    """The deployed shape, end to end: graph state and harness store both in Postgres.
+
+    This is what makes container hosting viable — with checkpoints in a table rather than a
+    file, the process that resumes a thread no longer has to be on the machine that crashed.
+    `roc eval` is excluded from this on purpose (I10), which the next test covers.
+    """
+    from roc.eval.traces import check_run
+    from roc.runtime.runner import RunStatus, run_scenario
+
+    _fresh_conn().close()
+    monkeypatch.setenv("ROC_DATABASE_URL", str(DSN))
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+    monkeypatch.setenv("ROC_TRACING", "jsonl")
+
+    result = run_scenario("S01", approver="auto", llm_mode="oracle", var_dir=tmp_path)
+    assert result.status is RunStatus.RESOLVED
+    assert not (tmp_path / "checkpoints.db").exists(), "graph state belongs in Postgres here"
+
+    conn = connect(Path("/nonexistent"), database_url=DSN)
+    try:
+        rows = conn.execute(
+            "SELECT event_type FROM audit_events WHERE run_id = ? AND traceable = 1",
+            (result.run_cfg.run_id,),
+        ).fetchall()
+        assert len(rows) > 0
+        assert audit.verify(conn) > 0
+        assert (
+            conn.execute(
+                "SELECT status FROM runs WHERE thread_id = ?", (result.thread_id,)
+            ).fetchone()["status"]
+            == "RESOLVED"
+        )
+        # I11 still holds with the store in Postgres: spans ⊇ traceable events.
+        assert check_run(conn, result.run_cfg.run_id, traces_dir=tmp_path / "traces").fully_traced
+    finally:
+        conn.close()
+
+
+@needs_pg
+def test_an_eval_run_stays_on_sqlite_even_with_a_dsn_set(tmp_path, monkeypatch) -> None:
+    """I10: `roc eval` reads each run's rows back from its own `var_dir`. If a `run_set_id`
+    run followed `ROC_DATABASE_URL`, 80 matrix runs would share one store and the matrix
+    would grade against an empty file."""
+    from roc.runtime.runner import run_scenario
+
+    _fresh_conn().close()
+    monkeypatch.setenv("ROC_DATABASE_URL", str(DSN))
+    monkeypatch.setenv("ROC_VAR_DIR", str(tmp_path))
+
+    result = run_scenario(
+        "S01",
+        approver="auto",
+        llm_mode="oracle",
+        run_set_id="rs-pg-isolation-test",
+        cell="f0-on",
+        var_dir=tmp_path / "run",
+    )
+    assert (tmp_path / "run" / "harness.db").exists(), "the eval run wrote its own file"
+
+    conn = connect(Path("/nonexistent"), database_url=DSN)
+    try:
+        in_postgres = conn.execute(
+            "SELECT COUNT(*) AS c FROM runs WHERE thread_id = ?", (result.thread_id,)
+        ).fetchone()["c"]
+    finally:
+        conn.close()
+    assert in_postgres == 0, "an eval run must leave the shared Postgres untouched"
